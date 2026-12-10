@@ -12,7 +12,7 @@ mod query_handlers;
 use wellbeing_core::{
     AppCategoryRow, AppClass, AppUsageSummary, BlockedAppEntry, BlockedDomainEntry, Category,
     CategoryUsageSummary, DateTotal, DayEventRow, DomainUsageSummary, PluginInstanceId, PolicyData,
-    PolicyInput, TitleUsageSummary, Uid,
+    PolicyInput, PreMidnightSeed, TitleUsageSummary, Uid,
 };
 use zbus::fdo;
 use zbus::interface;
@@ -478,6 +478,34 @@ impl DaemonInterface {
         require_root(caller)?;
         self.reports_repo
             .get_day_events(Uid(uid), start_millis, end_millis)
+            .await
+            .map_err(|e| query_handlers::map_err(e, "query failed"))
+    }
+
+    async fn get_pre_midnight_seed(
+        &self,
+        before_millis: i64,
+        #[zbus(connection)] conn: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> fdo::Result<PreMidnightSeed> {
+        let caller = authenticate(conn, header).await?;
+        self.reports_repo
+            .get_pre_midnight_seed(caller, before_millis)
+            .await
+            .map_err(|e| query_handlers::map_err(e, "query failed"))
+    }
+
+    async fn get_pre_midnight_seed_for_user(
+        &self,
+        uid: u32,
+        before_millis: i64,
+        #[zbus(connection)] conn: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> fdo::Result<PreMidnightSeed> {
+        let caller = authenticate(conn, header).await?;
+        require_root(caller)?;
+        self.reports_repo
+            .get_pre_midnight_seed(Uid(uid), before_millis)
             .await
             .map_err(|e| query_handlers::map_err(e, "query failed"))
     }

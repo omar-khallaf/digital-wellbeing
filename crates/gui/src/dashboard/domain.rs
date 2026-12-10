@@ -1,6 +1,8 @@
 //! Dashboard domain types — pure data structures, no gpui dependency.
 //! `Bar` and `Slice` live in `crate::chart` (shared with Reports).
 
+use std::sync::Arc;
+
 use chrono::{DateTime, NaiveDate, Utc};
 use wellbeing_core::{DateRange, EventType};
 
@@ -59,6 +61,9 @@ pub struct DayTimeline {
     pub blocks: Vec<TimelineBlock>,
     /// Sum of all focus-interval millis (excluding gaps).
     pub total_focus_millis: i64,
+    /// 24 hourly buckets precomputed at build time (open intervals
+    /// resolved against the build-time `now`); rendering only reads.
+    pub buckets: Vec<HourlyBucket>,
 }
 
 /// Pure-data ViewModel for the Dashboard screen.
@@ -72,15 +77,15 @@ pub struct DashboardViewModel {
     /// `None` before the first successful fetch.
     pub data: Option<DashboardData>,
     pub date_range: DateRange,
-    pub pie_app: Vec<Slice>,
-    pub pie_category: Vec<Slice>,
+    pub pie_app: Vec<Arc<Slice>>,
+    pub pie_category: Vec<Arc<Slice>>,
     pub top_apps: Vec<AppListEntry>,
     pub block_cards: Vec<BlockCardInfo>,
     pub domain_block_cards: Vec<DomainBlockCardInfo>,
     /// Whether a browser bridge is registered for this uid (daemon poll).
     pub bridge_connected: bool,
     /// Day-timeline focus blocks and gaps (optional, loaded on demand).
-    pub day_timeline: Option<DayTimeline>,
+    pub day_timeline: Option<Arc<DayTimeline>>,
     pub top_titles: Vec<TitleListEntry>,
 }
 

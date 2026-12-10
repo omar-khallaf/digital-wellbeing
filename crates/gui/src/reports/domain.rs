@@ -1,5 +1,7 @@
 //! Reports domain types — pure data structures, no gpui dependency.
 
+use std::sync::Arc;
+
 use chrono::NaiveDate;
 use wellbeing_core::DateRange;
 
@@ -56,7 +58,7 @@ pub struct ReportsViewModel {
     pub date_range: DateRange,
     pub bar_chart: Vec<DailyBar>,
     /// One timeline per day in `date_range`, ascending (stacked rows).
-    pub day_timelines: Vec<DayTimeline>,
+    pub day_timelines: Vec<Arc<DayTimeline>>,
     pub app_list: Vec<ReportAppEntry>,
     pub domain_list: Vec<ReportDomainEntry>,
     pub title_list: Vec<ReportTitleEntry>,

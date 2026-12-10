@@ -193,11 +193,16 @@ pub fn build_day_timeline(
         })
         .sum();
 
-    DayTimeline {
+    let mut timeline = DayTimeline {
         date,
         blocks,
         total_focus_millis,
-    }
+        buckets: Vec::new(),
+    };
+    // Precompute hourly buckets once at build time so rendering (which
+    // re-runs on every notify, e.g. pie hover) only reads them.
+    timeline.buckets = compute_hourly_buckets(&timeline, now);
+    timeline
 }
 
 /// Intersect `[start_ms, end_ms)` with the UTC day opening at `day_start`.
@@ -226,7 +231,7 @@ fn day_segment(start_ms: i64, end_ms: i64, day_start: i64) -> Option<(i64, i64)>
 ///
 /// `now` is used to resolve open-ended blocks (currently-open focus
 /// intervals) so they contribute elapsed time to the correct hours.
-/// Pass the current UTC time at the point of rendering.
+/// Pass the build-time `now`; rendering only reads precomputed buckets.
 pub fn compute_hourly_buckets(timeline: &DayTimeline, now: DateTime<Utc>) -> Vec<HourlyBucket> {
     let mut buckets: Vec<HourlyBucket> = (0..24)
         .map(|hour| HourlyBucket {

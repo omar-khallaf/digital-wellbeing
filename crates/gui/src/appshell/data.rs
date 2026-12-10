@@ -26,9 +26,9 @@ use crate::reports;
 pub struct App {
     pub(crate) active_tab: Tab,
     pub(crate) state: Arc<AppState>,
-    pub(crate) dashboard_vm: Option<dashboard::DashboardViewModel>,
+    pub(crate) dashboard_vm: Option<Arc<dashboard::DashboardViewModel>>,
     pub(crate) policies_vm: Option<policies::PoliciesViewModel>,
-    pub(crate) reports_vm: Option<reports::ReportsViewModel>,
+    pub(crate) reports_vm: Option<Arc<reports::ReportsViewModel>>,
     /// Live editing state for the policy editor (target + form).
     pub(crate) policy_edit: Option<(policies::PolicyTarget, policies::PolicyConfigForm)>,
     /// Policy id currently being edited (None = creating new).
@@ -143,7 +143,7 @@ impl App {
         self.pol_refresh_tx = Some(tx);
     }
 
-    pub fn set_dashboard_vm(&mut self, vm: Option<crate::dashboard::DashboardViewModel>) {
+    pub fn set_dashboard_vm(&mut self, vm: Option<Arc<crate::dashboard::DashboardViewModel>>) {
         self.dashboard_vm = vm;
     }
 
@@ -151,7 +151,7 @@ impl App {
         self.policies_vm = vm;
     }
 
-    pub fn set_reports_vm(&mut self, vm: Option<crate::reports::ReportsViewModel>) {
+    pub fn set_reports_vm(&mut self, vm: Option<Arc<crate::reports::ReportsViewModel>>) {
         self.reports_vm = vm;
     }
 

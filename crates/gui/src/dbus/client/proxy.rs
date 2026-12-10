@@ -114,6 +114,15 @@ pub trait Daemon {
         end_millis: i64,
     ) -> zbus::Result<Vec<DayEventRow>>;
 
+    /// Trailing open-focus seed strictly before `before_millis`, resolved
+    /// daemon-side — transfers one row, not event history.
+    async fn get_pre_midnight_seed(&self, before_millis: i64) -> zbus::Result<PreMidnightSeed>;
+    async fn get_pre_midnight_seed_for_user(
+        &self,
+        uid: u32,
+        before_millis: i64,
+    ) -> zbus::Result<PreMidnightSeed>;
+
     async fn get_blocked_apps(&self) -> zbus::Result<Vec<BlockedAppEntry>>;
     async fn get_blocked_apps_for_user(&self, uid: u32) -> zbus::Result<Vec<BlockedAppEntry>>;
 

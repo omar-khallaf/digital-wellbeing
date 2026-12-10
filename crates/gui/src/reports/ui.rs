@@ -2,6 +2,8 @@
 //! Consumes `ReportsViewModel` from `domain.rs` built by `data.rs`.
 //! Chart rendering reuses shared components from `crate::chart`.
 
+use std::sync::Arc;
+
 use gpui::prelude::*;
 use gpui::px;
 use gpui::*;
@@ -35,7 +37,7 @@ pub struct DateRangeOptions {
 
 /// Rendered reports view — owns all data needed for rendering.
 pub struct ReportsView {
-    pub vm: ReportsViewModel,
+    pub vm: Arc<ReportsViewModel>,
     pub apps_list: Entity<ListState<RepAppsDelegate>>,
     pub domains_list: Entity<ListState<RepDomainsDelegate>>,
     pub titles_list: Entity<ListState<RepTitlesDelegate>>,
@@ -252,7 +254,7 @@ impl RenderOnce for ReportsView {
 pub fn render_reports_view(
     window: &mut Window,
     cx: &mut App,
-    vm: &ReportsViewModel,
+    vm: &Arc<ReportsViewModel>,
     apps_list: &Entity<ListState<RepAppsDelegate>>,
     domains_list: &Entity<ListState<RepDomainsDelegate>>,
     titles_list: &Entity<ListState<RepTitlesDelegate>>,

@@ -72,15 +72,19 @@ impl DashboardRepo {
     /// Fetch the trailing pre-midnight seed: the last Focus strictly before
     /// `day_start_ms` with no close/Idle after it, trusted regardless of age.
     ///
-    /// Walks history backward over `[0, day_start_ms)`, skipping
-    /// measurement-ignored Resume rows. Returns `None` when history is empty
-    /// or the latest meaningful row already ended the interval (Idle/close).
+    /// The daemon walks history backward in bounded batches (skipping
+    /// measurement-ignored Resume rows) and returns at most one row.
+    /// Returns `None` when history is empty or the latest meaningful row
+    /// already ended the interval (Idle/close).
     pub async fn get_pre_midnight_seed(
         &self,
         day_start_ms: i64,
     ) -> Result<Option<(i64, AppClass)>> {
-        let rows = self.get_day_events(0, day_start_ms).await?;
-        Ok(crate::dashboard::trailing_open_focus(&rows, &None))
+        let proxy = self.proxy().await?;
+        let seed = timeout(DBUS_TIMEOUT, proxy.get_pre_midnight_seed(day_start_ms))
+            .await
+            .map_err(|_| anyhow::anyhow!("timeout: get_pre_midnight_seed"))??;
+        Ok(seed.found.then_some((seed.timestamp, seed.app_class)))
     }
 
     pub async fn list_categories(&self) -> Result<Vec<Category>> {

@@ -1,6 +1,8 @@
 //! Shared chart rendering components used by Dashboard and Reports screens.
 //! Types defined here so both screens use the same data structures.
 
+use std::sync::Arc;
+
 use chrono::NaiveDate;
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Hsla, SharedString, Window, div, px};
@@ -142,7 +144,9 @@ impl<T: HasBarData + Clone + 'static> RenderOnce for DailyBarChart<T> {
 /// site would share one hover/appear state and flash against each other.
 pub struct PieChartPanel {
     pub id: &'static str,
-    pub slices: Vec<Slice>,
+    /// Arc-wrapped so per-render construction clones pointers, not the
+    /// slice strings (render re-runs on every notify, e.g. pie hover).
+    pub slices: Vec<Arc<Slice>>,
     pub show_legend: bool,
 }
 
@@ -158,7 +162,7 @@ impl PieChartPanel {
 
     /// Resolve one slice color: explicit hex when the slice carries one,
     /// otherwise the kit chart palette by slice index.
-    fn slice_colors(cx: &App, slices: &[Slice]) -> Vec<Hsla> {
+    fn slice_colors(cx: &App, slices: &[Arc<Slice>]) -> Vec<Hsla> {
         slices
             .iter()
             .enumerate()
@@ -190,27 +194,27 @@ impl RenderOnce for PieChartPanel {
         }
 
         let colors = Self::slice_colors(cx, &self.slices);
-        let keys: Vec<String> = self.slices.iter().map(|s| s.app_class.clone()).collect();
         let chart_colors = colors.clone();
+        let chart_slices: std::rc::Rc<[Arc<Slice>]> = std::rc::Rc::from(self.slices.as_slice());
         let chart = div()
             .h(px(230.0))
             .overflow_hidden()
             .child(
-                PieChart::new(self.slices.to_vec())
+                PieChart::new(chart_slices.to_vec())
                     .id(self.id)
                     .interactive(true)
                     .appear_key(self.id)
-                    .value(|s: &Slice| s.percentage as f32)
-                    .color({
-                        let keys = keys.clone();
-                        move |s: &Slice| {
-                            let ix = keys.iter().position(|k| k == &s.app_class).unwrap_or(0);
-                            chart_colors[ix.min(chart_colors.len() - 1)]
-                        }
+                    .value(|s: &Arc<Slice>| s.percentage as f32)
+                    .color(move |s: &Arc<Slice>| {
+                        let ix = chart_slices
+                            .iter()
+                            .position(|a| Arc::ptr_eq(a, s))
+                            .unwrap_or(0);
+                        chart_colors[ix.min(chart_colors.len() - 1)]
                     })
                     .inner_radius(45.)
                     .outer_radius(80.)
-                    .label(|s: &Slice| {
+                    .label(|s: &Arc<Slice>| {
                         SharedString::from(format!("{} {:.1}%", Self::slice_label(s), s.percentage))
                     }),
             )

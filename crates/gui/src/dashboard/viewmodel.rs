@@ -42,9 +42,17 @@ impl DashboardViewModel {
             .map(|ac| (ac.app_class.to_string(), ac.display_name.clone()))
             .collect();
 
-        // Pie charts use pre-aggregated summaries from SQL
-        self.pie_app = build_app_slices(&data.app_summary, &data.app_categories);
-        self.pie_category = build_category_slices(&data.category_summary, &data.categories);
+        // Pie charts use pre-aggregated summaries from SQL. Slices are
+        // Arc-wrapped so per-render panel construction clones pointers,
+        // not slice strings.
+        self.pie_app = build_app_slices(&data.app_summary, &data.app_categories)
+            .into_iter()
+            .map(std::sync::Arc::new)
+            .collect();
+        self.pie_category = build_category_slices(&data.category_summary, &data.categories)
+            .into_iter()
+            .map(std::sync::Arc::new)
+            .collect();
         // Top apps/titles use pre-aggregated, pre-sorted data from daemon
         self.top_apps =
             build_top_apps_from_summary(&data.app_summary, &data.app_categories, &data.blocked);
@@ -56,13 +64,13 @@ impl DashboardViewModel {
         let now = Utc::now();
         let today = now.date_naive();
         let seed = data.day_seed.clone();
-        self.day_timeline = Some(build_day_timeline(
+        self.day_timeline = Some(std::sync::Arc::new(build_day_timeline(
             &mut data.day_events, // sorted in-place — fine, this is VM state
             today,
             &app_names,
             now,
             seed,
-        ));
+        )));
         self.date_range = DateRange {
             start: today,
             end: today,

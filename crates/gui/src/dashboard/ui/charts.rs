@@ -4,7 +4,8 @@
 //! track). `DayTimelineRow` is the compact per-day row used by Reports'
 //! stacked day timelines (date label + track, no per-row hour labels).
 
-use chrono::Utc;
+use std::sync::Arc;
+
 use gpui::prelude::*;
 use gpui::*;
 use gpui_component::v_flex;
@@ -12,7 +13,6 @@ use gpui_component::v_flex;
 use crate::theme::{self, sp};
 
 use crate::dashboard::domain::DayTimeline;
-use crate::dashboard::timeline::compute_hourly_buckets;
 
 /// A positioned coloured segment within the 24‑hour timeline bar.
 pub struct TimelineBarSegment {
@@ -36,9 +36,7 @@ impl RenderOnce for TimelineBarSegment {
 }
 
 fn timeline_is_empty(timeline: &DayTimeline) -> bool {
-    compute_hourly_buckets(timeline, Utc::now())
-        .iter()
-        .all(|b| b.fragments.is_empty())
+    timeline.buckets.iter().all(|b| b.fragments.is_empty())
 }
 
 /// The segment track (no hour markers). An empty day renders the bare
@@ -51,7 +49,9 @@ fn render_timeline_track(
 ) -> AnyElement {
     let border = theme::border(cx);
     let muted = theme::text_muted(cx);
-    let buckets = compute_hourly_buckets(timeline, Utc::now());
+    // Buckets are precomputed on the timeline at build time; rendering
+    // re-runs per notify and must not recompute them.
+    let buckets = &timeline.buckets;
 
     // Each fragment (focus or gap) is positioned at its absolute start offset
     // within the hour — no cumulative stacking, so idle gaps between intervals
@@ -194,7 +194,7 @@ fn render_timeline_track(
 
 /// 24‑hour horizontal timeline bar with per‑app segments and hour markers.
 pub struct DayTimelineChart {
-    pub timeline: DayTimeline,
+    pub timeline: Arc<DayTimeline>,
 }
 
 impl RenderOnce for DayTimelineChart {
@@ -255,7 +255,7 @@ impl RenderOnce for DayTimelineChart {
 
 /// Compact one-day timeline row for stacked timelines: date label + track.
 pub struct DayTimelineRow {
-    pub timeline: DayTimeline,
+    pub timeline: Arc<DayTimeline>,
 }
 
 impl RenderOnce for DayTimelineRow {

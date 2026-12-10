@@ -97,6 +97,12 @@ pub const GET_DOMAIN_USAGE_RANGE_METHOD: &str = "GetDomainUsageRange";
 /// Returns per-domain usage for a single user (root only).
 pub const GET_DOMAIN_USAGE_RANGE_FOR_USER_METHOD: &str = "GetDomainUsageRangeForUser";
 
+/// Returns the trailing open-focus seed strictly before a timestamp.
+pub const GET_PRE_MIDNIGHT_SEED_METHOD: &str = "GetPreMidnightSeed";
+
+/// Returns the trailing open-focus seed for a single user (root only).
+pub const GET_PRE_MIDNIGHT_SEED_FOR_USER_METHOD: &str = "GetPreMidnightSeedForUser";
+
 // ── Signal names on the Manager interface ────────────────────────────────────
 
 /// Name of the unified `event` signal.
@@ -280,6 +286,11 @@ mod tests {
         );
         assert_eq!(GET_BRIDGE_STATUS_METHOD, "GetBridgeStatus");
         assert_eq!(GET_BRIDGE_STATUS_FOR_USER_METHOD, "GetBridgeStatusForUser");
+        assert_eq!(GET_PRE_MIDNIGHT_SEED_METHOD, "GetPreMidnightSeed");
+        assert_eq!(
+            GET_PRE_MIDNIGHT_SEED_FOR_USER_METHOD,
+            "GetPreMidnightSeedForUser"
+        );
     }
 
     #[test]

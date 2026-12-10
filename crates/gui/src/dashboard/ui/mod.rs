@@ -7,6 +7,8 @@ mod panels;
 pub use self::charts::*;
 pub use self::panels::*;
 
+use std::sync::Arc;
+
 use gpui::Axis;
 use gpui::prelude::*;
 use gpui::px;
@@ -26,7 +28,7 @@ use super::viewmodel::compute_kpis;
 
 /// Rendered dashboard view — owns all data needed for rendering.
 pub struct DashboardView {
-    pub vm: DashboardViewModel,
+    pub vm: Arc<DashboardViewModel>,
     pub apps_list: Entity<ListState<DashAppsDelegate>>,
     pub titles_list: Entity<ListState<DashTitlesDelegate>>,
 }
@@ -261,7 +263,7 @@ impl RenderOnce for DashboardView {
 pub fn render_dashboard_view(
     window: &mut Window,
     cx: &mut App,
-    vm: &DashboardViewModel,
+    vm: &Arc<DashboardViewModel>,
     apps_list: &Entity<ListState<DashAppsDelegate>>,
     titles_list: &Entity<ListState<DashTitlesDelegate>>,
 ) -> impl IntoElement {

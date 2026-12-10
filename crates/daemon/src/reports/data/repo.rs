@@ -6,7 +6,7 @@
 
 use wellbeing_core::{
     AppClass, AppUsageSummary, Category, CategoryUsageSummary, DateTotal, DayEventRow,
-    DomainPattern, DomainUsageSummary, TitleUsageSummary, Uid,
+    DomainPattern, DomainUsageSummary, PreMidnightSeed, TitleUsageSummary, Uid,
 };
 
 use crate::store::DbPool;
@@ -133,5 +133,16 @@ impl ReportsRepo {
     ) -> anyhow::Result<Vec<DayEventRow>> {
         let conn = self.pool.client().await?;
         EventDao::get_day_events(&conn, uid.0 as i32, start_millis, end_millis).await
+    }
+
+    /// Trailing open-focus seed strictly before `before_millis` for `uid`,
+    /// resolved by a bounded backward batch walk in the DAO.
+    pub async fn get_pre_midnight_seed(
+        &self,
+        uid: Uid,
+        before_millis: i64,
+    ) -> anyhow::Result<PreMidnightSeed> {
+        let conn = self.pool.client().await?;
+        EventDao::get_pre_midnight_seed(&conn, uid.0 as i32, before_millis).await
     }
 }

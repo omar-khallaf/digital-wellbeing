@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use gpui::prelude::*;
 use gpui::*;
 use gpui_component::ActiveTheme;
@@ -35,7 +37,7 @@ impl RenderOnce for LoadingState {
 }
 
 pub struct DashboardContent {
-    pub vm: Option<dashboard::DashboardViewModel>,
+    pub vm: Option<Arc<dashboard::DashboardViewModel>>,
     pub apps_list: Option<Entity<ListState<DashAppsDelegate>>>,
     pub titles_list: Option<Entity<ListState<DashTitlesDelegate>>>,
 }
@@ -52,7 +54,7 @@ impl RenderOnce for DashboardContent {
 }
 
 pub struct ReportsContent {
-    pub vm: Option<reports::ReportsViewModel>,
+    pub vm: Option<Arc<reports::ReportsViewModel>>,
     pub apps_list: Option<Entity<ListState<RepAppsDelegate>>>,
     pub domains_list: Option<Entity<ListState<RepDomainsDelegate>>>,
     pub titles_list: Option<Entity<ListState<RepTitlesDelegate>>>,

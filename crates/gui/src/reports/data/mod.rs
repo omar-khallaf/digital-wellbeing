@@ -7,6 +7,7 @@ pub use flow::{FlowState, spawn_reports_flow};
 pub use repo::{ReportsData, ReportsRepo};
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use chrono::{DateTime, NaiveDate, Utc};
 use wellbeing_core::{AppClass, DateRange, DayEventRow};
@@ -219,7 +220,7 @@ pub fn build_stacked_timelines(
     app_names: &HashMap<String, String>,
     now: DateTime<Utc>,
     seed: Option<(i64, AppClass)>,
-) -> Vec<DayTimeline> {
+) -> Vec<Arc<DayTimeline>> {
     let mut timelines = Vec::new();
     let mut current_seed = seed;
     let mut day = range.start;
@@ -230,13 +231,13 @@ pub fn build_stacked_timelines(
             .filter(|e| e.timestamp >= day_start_ms && e.timestamp < day_end_ms)
             .cloned()
             .collect();
-        timelines.push(build_day_timeline(
+        timelines.push(Arc::new(build_day_timeline(
             &mut day_events,
             day,
             app_names,
             now,
             current_seed.clone(),
-        ));
+        )));
         current_seed = crate::dashboard::trailing_open_focus(&day_events, &current_seed);
         day = day + chrono::Days::new(1);
     }

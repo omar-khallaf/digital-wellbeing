@@ -24,3 +24,37 @@ pub struct DayEventRow {
     pub title: WindowTitle,
     pub user_id: u64,
 }
+
+/// Trailing open-focus seed strictly before a timestamp, exposed over D-Bus
+/// by `GetPreMidnightSeed`.
+///
+/// `found` is false when no open focus precedes the bound (empty history
+/// or the latest meaningful row already closed the interval); the other
+/// fields then carry sentinel values (`0`, `"unknown"`). D-Bus structs in
+/// this codebase have no optional fields — see [`DayEventRow`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+pub struct PreMidnightSeed {
+    pub found: bool,
+    pub timestamp: i64,
+    pub app_class: AppClass,
+}
+
+impl PreMidnightSeed {
+    /// An open focus at `timestamp` for `app_class`.
+    pub fn seed(timestamp: i64, app_class: AppClass) -> Self {
+        Self {
+            found: true,
+            timestamp,
+            app_class,
+        }
+    }
+
+    /// No open focus precedes the bound.
+    pub fn absent() -> Self {
+        Self {
+            found: false,
+            timestamp: 0,
+            app_class: AppClass::new("unknown").expect("non-empty sentinel app class"),
+        }
+    }
+}

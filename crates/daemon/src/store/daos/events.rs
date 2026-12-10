@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use turso::{Value, params_from_iter};
-use wellbeing_core::{AppClass, DayEventRow, EventType, Uid, WindowTitle};
+use wellbeing_core::{AppClass, DayEventRow, EventType, PreMidnightSeed, Uid, WindowTitle};
 
 use crate::blocking::domain::TimedEvent;
 use crate::store::connection::DbConn;
@@ -20,6 +20,20 @@ pub struct EventRow {
     pub timestamp: i64,
     pub app_class: Option<String>,
     pub title: Option<String>,
+}
+
+/// Rows fetched per backward batch when resolving the pre-midnight seed.
+/// Only Resume rows continue the scan past one batch, so typical lookups
+/// read a single batch.
+const PRE_MIDNIGHT_SEED_BATCH_SIZE: i64 = 64;
+
+/// Stored app class as a validated [`AppClass`]; NULL/empty/invalid stored
+/// values surface as `"unknown"` (the sentinel `get_day_events` uses).
+fn app_class_or_unknown(app_class: Option<String>) -> AppClass {
+    app_class
+        .filter(|s| !s.is_empty())
+        .and_then(|s| AppClass::new(&s).ok())
+        .unwrap_or_else(|| AppClass::new("unknown").unwrap())
 }
 
 pub(crate) struct EventDao;
@@ -123,15 +137,102 @@ impl EventDao {
                 id: row.id as u64,
                 event_type: EventType::try_from(row.event_type).unwrap_or(EventType::Focus),
                 timestamp: row.timestamp,
-                app_class: row
-                    .app_class
-                    .filter(|s| !s.is_empty())
-                    .and_then(|s| AppClass::new(&s).ok())
-                    .unwrap_or_else(|| AppClass::new("unknown").unwrap()),
+                app_class: app_class_or_unknown(row.app_class),
                 title: WindowTitle::new(&row.title.unwrap_or_default()),
                 user_id: row.user_id as u64,
             })
             .collect())
+    }
+
+    /// Backward seed-batch SQL: rows strictly before the bound and
+    /// strictly older than the keyset cursor, newest first.
+    fn seed_batch_sql() -> String {
+        format!(
+            "SELECT {}, {}, {}, {} FROM {} WHERE {} = ?1 AND {} < ?2 \
+             AND ({} < ?3 OR ({} = ?3 AND {} < ?4)) \
+             ORDER BY {} DESC, {} DESC LIMIT ?5",
+            events::ID,
+            events::EVENT_TYPE,
+            events::TIMESTAMP,
+            events::APP_CLASS,
+            events::TABLE,
+            events::USER_ID,
+            events::TIMESTAMP,
+            events::TIMESTAMP,
+            events::TIMESTAMP,
+            events::ID,
+            events::TIMESTAMP,
+            events::ID,
+        )
+    }
+
+    /// One backward batch of `(id, event_type, timestamp, app_class)` rows
+    /// strictly before `before_millis` and strictly older than the
+    /// `(cursor_timestamp, cursor_id)` keyset position, newest first.
+    async fn query_seed_batch(
+        conn: &DbConn,
+        uid: i32,
+        before_millis: i64,
+        cursor: (i64, i64),
+    ) -> anyhow::Result<Vec<EventRow>> {
+        let params = params_from_iter(vec![
+            Value::from(uid),
+            Value::from(before_millis),
+            Value::from(cursor.0),
+            Value::from(cursor.1),
+            Value::from(PRE_MIDNIGHT_SEED_BATCH_SIZE),
+        ]);
+        let mut result = conn.query(&Self::seed_batch_sql(), params).await?;
+        let mut rows = Vec::with_capacity(PRE_MIDNIGHT_SEED_BATCH_SIZE as usize);
+        while let Some(row) = result.next().await? {
+            rows.push(EventRow {
+                id: row.get(0)?,
+                event_type: row.get(1)?,
+                user_id: uid,
+                timestamp: row.get(2)?,
+                app_class: row.get(3)?,
+                title: None,
+            });
+        }
+        Ok(rows)
+    }
+
+    /// Trailing open focus strictly before `before_millis` for `uid`:
+    /// walking newest-first, Resume rows are skipped, the first Focus is
+    /// the seed, and the first close event (Unfocus/Idle/…) ends the
+    /// interval with no seed. History is scanned in bounded batches —
+    /// only leading Resume runs continue past the first batch.
+    pub(crate) async fn get_pre_midnight_seed(
+        conn: &DbConn,
+        uid: i32,
+        before_millis: i64,
+    ) -> anyhow::Result<PreMidnightSeed> {
+        let mut cursor = (i64::MAX, i64::MAX);
+        loop {
+            let rows = Self::query_seed_batch(conn, uid, before_millis, cursor).await?;
+            let Some(last) = rows.last() else {
+                return Ok(PreMidnightSeed::absent());
+            };
+            for row in &rows {
+                match EventType::try_from(row.event_type).unwrap_or(EventType::Focus) {
+                    EventType::Resume => {}
+                    EventType::Focus => {
+                        return Ok(PreMidnightSeed::seed(
+                            row.timestamp,
+                            app_class_or_unknown(row.app_class.clone()),
+                        ));
+                    }
+                    EventType::Unfocus
+                    | EventType::Idle
+                    | EventType::Suspend
+                    | EventType::ShutDown
+                    | EventType::Locked
+                    | EventType::LoggedOut
+                    | EventType::Block => return Ok(PreMidnightSeed::absent()),
+                }
+            }
+            cursor = (last.timestamp, i64::from(last.id));
+        }
     }
 
     pub(crate) async fn get_last_events_for_uids(
@@ -288,5 +389,233 @@ impl EventDao {
         }
 
         Ok(rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::TempDir;
+    use turso::{Value, params_from_iter};
+    use wellbeing_core::{AppClass, EventType, PreMidnightSeed};
+
+    use super::*;
+    use crate::store::{DbPool, StoreBuilder};
+
+    async fn setup_conn() -> (TempDir, DbPool, DbConn) {
+        let tmp = TempDir::new().expect("temp dir");
+        let pool = StoreBuilder::new(tmp.path().join("test.db"))
+            .build()
+            .await
+            .expect("build store");
+        let conn = pool.client().await.expect("client");
+        (tmp, pool, conn)
+    }
+
+    async fn insert_event(
+        conn: &DbConn,
+        uid: i32,
+        event_type: EventType,
+        timestamp: i64,
+        app_class: &str,
+    ) {
+        let sql = format!(
+            "INSERT INTO {} ({}, {}, {}, {}, {}) VALUES (?, ?, ?, ?, ?)",
+            events::TABLE,
+            events::EVENT_TYPE,
+            events::USER_ID,
+            events::TIMESTAMP,
+            events::APP_CLASS,
+            events::TITLE,
+        );
+        // Schema CHECK: Focus/Block rows carry app_class+title; all other
+        // types store NULLs (mirrors batch_insert_events).
+        let (app_value, title_value) = if matches!(event_type, EventType::Focus | EventType::Block)
+        {
+            (
+                Value::Text(app_class.to_string()),
+                Value::Text(String::new()),
+            )
+        } else {
+            (Value::Null, Value::Null)
+        };
+        let params: Vec<Value> = vec![
+            i32::from(event_type).into(),
+            uid.into(),
+            timestamp.into(),
+            app_value,
+            title_value,
+        ];
+        conn.execute(&sql, params_from_iter(params))
+            .await
+            .expect("insert event");
+    }
+
+    /// Given a lone open Focus before the bound, when the seed is queried,
+    /// then it returns that Focus.
+    #[tokio::test]
+    async fn open_focus_before_bound_returns_seed() {
+        let (_tmp, _pool, conn) = setup_conn().await;
+        insert_event(&conn, 1000, EventType::Focus, 1000, "org.mozilla.Firefox").await;
+
+        let seed = EventDao::get_pre_midnight_seed(&conn, 1000, 2000)
+            .await
+            .expect("seed query");
+
+        assert_eq!(
+            seed,
+            PreMidnightSeed::seed(
+                1000,
+                AppClass::new("org.mozilla.Firefox").expect("valid app class")
+            )
+        );
+    }
+
+    /// Given Focus followed by Unfocus, when the seed is queried, then the
+    /// interval is closed and no seed is returned.
+    #[tokio::test]
+    async fn closed_interval_returns_absent() {
+        let (_tmp, _pool, conn) = setup_conn().await;
+        insert_event(&conn, 1000, EventType::Focus, 1000, "org.mozilla.Firefox").await;
+        insert_event(&conn, 1000, EventType::Unfocus, 1500, "org.mozilla.Firefox").await;
+
+        let seed = EventDao::get_pre_midnight_seed(&conn, 1000, 2000)
+            .await
+            .expect("seed query");
+
+        assert_eq!(seed, PreMidnightSeed::absent());
+    }
+
+    /// Given Focus followed by Idle, when the seed is queried, then the
+    /// interval is closed and no seed is returned.
+    #[tokio::test]
+    async fn idle_after_focus_returns_absent() {
+        let (_tmp, _pool, conn) = setup_conn().await;
+        insert_event(&conn, 1000, EventType::Focus, 1000, "org.mozilla.Firefox").await;
+        insert_event(&conn, 1000, EventType::Idle, 1500, "org.mozilla.Firefox").await;
+
+        let seed = EventDao::get_pre_midnight_seed(&conn, 1000, 2000)
+            .await
+            .expect("seed query");
+
+        assert_eq!(seed, PreMidnightSeed::absent());
+    }
+
+    /// Given Resume rows after an open Focus, when the seed is queried,
+    /// then Resumes are skipped and the Focus is returned.
+    #[tokio::test]
+    async fn resume_rows_are_skipped() {
+        let (_tmp, _pool, conn) = setup_conn().await;
+        insert_event(&conn, 1000, EventType::Focus, 1000, "org.mozilla.Firefox").await;
+        insert_event(&conn, 1000, EventType::Resume, 1500, "org.mozilla.Firefox").await;
+        insert_event(&conn, 1000, EventType::Resume, 1800, "org.mozilla.Firefox").await;
+
+        let seed = EventDao::get_pre_midnight_seed(&conn, 1000, 2000)
+            .await
+            .expect("seed query");
+
+        assert!(seed.found);
+        assert_eq!(seed.timestamp, 1000);
+    }
+
+    /// Given only Resume rows, when the seed is queried, then no seed.
+    #[tokio::test]
+    async fn resume_only_history_returns_absent() {
+        let (_tmp, _pool, conn) = setup_conn().await;
+        insert_event(&conn, 1000, EventType::Resume, 1000, "org.mozilla.Firefox").await;
+
+        let seed = EventDao::get_pre_midnight_seed(&conn, 1000, 2000)
+            .await
+            .expect("seed query");
+
+        assert_eq!(seed, PreMidnightSeed::absent());
+    }
+
+    /// Given no events, when the seed is queried, then no seed.
+    #[tokio::test]
+    async fn empty_history_returns_absent() {
+        let (_tmp, _pool, conn) = setup_conn().await;
+
+        let seed = EventDao::get_pre_midnight_seed(&conn, 1000, 2000)
+            .await
+            .expect("seed query");
+
+        assert_eq!(seed, PreMidnightSeed::absent());
+    }
+
+    /// Given a Focus exactly at the bound, when the seed is queried with
+    /// that bound, then it is excluded (strictly before).
+    #[tokio::test]
+    async fn focus_at_bound_is_excluded() {
+        let (_tmp, _pool, conn) = setup_conn().await;
+        insert_event(&conn, 1000, EventType::Focus, 2000, "org.mozilla.Firefox").await;
+
+        let seed = EventDao::get_pre_midnight_seed(&conn, 1000, 2000)
+            .await
+            .expect("seed query");
+
+        assert_eq!(seed, PreMidnightSeed::absent());
+    }
+
+    /// Given another user's open Focus, when the seed is queried for this
+    /// user, then no seed; for that user, the seed is returned.
+    #[tokio::test]
+    async fn other_user_rows_are_ignored() {
+        let (_tmp, _pool, conn) = setup_conn().await;
+        insert_event(&conn, 1001, EventType::Focus, 1000, "org.mozilla.Firefox").await;
+
+        let wrong_user = EventDao::get_pre_midnight_seed(&conn, 1000, 2000)
+            .await
+            .expect("seed query");
+        let owner = EventDao::get_pre_midnight_seed(&conn, 1001, 2000)
+            .await
+            .expect("seed query");
+
+        assert_eq!(wrong_user, PreMidnightSeed::absent());
+        assert!(owner.found);
+        assert_eq!(owner.timestamp, 1000);
+    }
+
+    /// Given more Resume rows than one batch after an open Focus, when the
+    /// seed is queried, then the backward walk crosses batches and finds it.
+    #[tokio::test]
+    async fn walk_crosses_batches_past_resume_rows() {
+        let (_tmp, _pool, conn) = setup_conn().await;
+        insert_event(&conn, 1000, EventType::Focus, 1000, "org.mozilla.Firefox").await;
+        for offset in 1..=70i64 {
+            insert_event(
+                &conn,
+                1000,
+                EventType::Resume,
+                1000 + offset,
+                "org.mozilla.Firefox",
+            )
+            .await;
+        }
+
+        let seed = EventDao::get_pre_midnight_seed(&conn, 1000, 2000)
+            .await
+            .expect("seed query");
+
+        assert!(seed.found);
+        assert_eq!(seed.timestamp, 1000);
+    }
+
+    /// Given a full batch of Resume rows sharing one timestamp after an
+    /// open Focus, when the seed is queried, then the keyset tiebreak on
+    /// `id` advances past the same-timestamp rows and finds the Focus.
+    #[tokio::test]
+    async fn walk_crosses_same_timestamp_boundary() {
+        let (_tmp, _pool, conn) = setup_conn().await;
+        insert_event(&conn, 1000, EventType::Focus, 1000, "org.mozilla.Firefox").await;
+        for _ in 0..70 {
+            insert_event(&conn, 1000, EventType::Resume, 1500, "org.mozilla.Firefox").await;
+        }
+
+        let seed = EventDao::get_pre_midnight_seed(&conn, 1000, 2000)
+            .await
+            .expect("seed query");
+
+        assert!(seed.found);
+        assert_eq!(seed.timestamp, 1000);
     }
 }

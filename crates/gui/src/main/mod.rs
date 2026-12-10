@@ -194,7 +194,7 @@ async fn main() {
                         if prev_vm.as_ref() != vm.as_ref() {
                             prev_vm = vm;
                             entity.update(cx, |app, cx| {
-                                app.set_dashboard_vm(Some(prev_vm.clone().unwrap()));
+                                app.set_dashboard_vm(Some(Arc::new(prev_vm.clone().unwrap())));
                                 app.sync_list_delegates(cx);
                                 cx.notify();
                             });
@@ -232,7 +232,7 @@ async fn main() {
                         if prev_vm.as_ref() != vm.as_ref() {
                             prev_vm = vm;
                             entity.update(cx, |app, cx| {
-                                app.set_reports_vm(Some(prev_vm.clone().unwrap()));
+                                app.set_reports_vm(Some(Arc::new(prev_vm.clone().unwrap())));
                                 app.sync_list_delegates(cx);
                                 cx.notify();
                             });

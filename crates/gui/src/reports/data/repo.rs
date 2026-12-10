@@ -80,10 +80,14 @@ impl ReportsRepo {
 
     /// Fetch the trailing pre-range seed: the last Focus strictly before
     /// `range_start_ms` with no close/Idle after it (mirrors
-    /// `DashboardRepo::get_pre_midnight_seed`).
+    /// `DashboardRepo::get_pre_midnight_seed`). The daemon resolves it
+    /// walking backward in bounded batches — one row over D-Bus.
     pub async fn get_pre_range_seed(&self, range_start_ms: i64) -> Result<Option<(i64, AppClass)>> {
-        let rows = self.get_day_events(0, range_start_ms).await?;
-        Ok(crate::dashboard::trailing_open_focus(&rows, &None))
+        let proxy = self.proxy().await?;
+        let seed = timeout(DBUS_TIMEOUT, proxy.get_pre_midnight_seed(range_start_ms))
+            .await
+            .map_err(|_| anyhow::anyhow!("timeout: get_pre_midnight_seed"))??;
+        Ok(seed.found.then_some((seed.timestamp, seed.app_class)))
     }
 
     /// Fetch aggregated per-title totals across a date range, sorted by total_millis DESC.
