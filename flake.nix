@@ -4,6 +4,10 @@
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/26.11";
     flake-parts.url = "github:hercules-ci/flake-parts";
+    rust-overlay = {
+      url = "github:oxalica/rust-overlay";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
@@ -25,11 +29,32 @@
             system,
             ...
           }:
+          let
+            # Pinned stable toolchain (rust-overlay): gpui 0.3.0 needs a
+            # rustc new enough for `mem::DropGuard` (nixpkgs 26.11's 1.99.1
+            # fails E0658) and dev must not fall back to the system nightly.
+            # `stable.latest.default` already targets the host triple for
+            # each system (x86_64/aarch64-linux), so no explicit `targets`.
+            rustPkgs = import nixpkgs {
+              inherit system;
+              overlays = [ inputs.rust-overlay.overlays.default ];
+            };
+            rustToolchain = rustPkgs.rust-bin.stable.latest.default.override {
+              extensions = [
+                "rust-src"
+                "rust-analyzer"
+                "clippy"
+                "rustfmt"
+              ];
+            };
+          in
           {
             devShells.default = pkgs.mkShell rec {
               name = "digital-wellbeing-plugin";
 
               nativeBuildInputs = with pkgs; [
+                # Pinned stable cargo/rustc/clippy/rustfmt (first: wins PATH)
+                rustToolchain
                 expat
                 fontconfig
                 freetype
@@ -143,7 +168,23 @@
       packages = forAllSystems (
         system:
         let
-          pkgs = import nixpkgs { localSystem = { inherit system; }; };
+          pkgs = import nixpkgs {
+            localSystem = { inherit system; };
+            overlays = [ inputs.rust-overlay.overlays.default ];
+          };
+          # Same pinned stable toolchain as the devShell (see perSystem):
+          # host-default target per system, no explicit `targets` needed.
+          rustToolchain = pkgs.rust-bin.stable.latest.default.override {
+            extensions = [
+              "rust-src"
+              "rust-analyzer"
+              "clippy"
+            ];
+          };
+          rustPlatform = pkgs.makeRustPlatform {
+            cargo = rustToolchain;
+            rustc = rustToolchain;
+          };
           cargoLock = {
             lockFile = ./Cargo.lock;
             outputHashes = {
@@ -155,7 +196,7 @@
           };
         in
         rec {
-          wellbeing-daemon = pkgs.rustPlatform.buildRustPackage {
+          wellbeing-daemon = rustPlatform.buildRustPackage {
             pname = "wellbeing-daemon";
             version = "0.1.0";
             src = ./.;
@@ -182,7 +223,7 @@
             };
           };
 
-          wellbeing-gui = pkgs.rustPlatform.buildRustPackage {
+          wellbeing-gui = rustPlatform.buildRustPackage {
             pname = "wellbeing-gui";
             version = "0.1.0";
             src = ./.;
