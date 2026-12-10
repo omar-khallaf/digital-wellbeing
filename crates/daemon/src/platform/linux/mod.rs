@@ -36,17 +36,30 @@ trait Notifications {
     ) -> zbus::Result<u32>;
 }
 
+/// Capacity of the unified platform-event channel. Matches the
+/// per-plugin (manager) and per-bridge (controller) channels feeding
+/// it: backpressure propagates to the plugin/bridge signal tasks
+/// (`send().await`) instead of queueing unboundedly in RAM.
+pub(crate) const EVENT_CHANNEL_CAPACITY: usize = 256;
+
 pub struct LinuxPlatform {
     registry: Arc<RwLock<PluginRegistry>>,
-    event_tx: tokio::sync::mpsc::UnboundedSender<PlatformEvent>,
+    event_tx: tokio::sync::mpsc::Sender<PlatformEvent>,
     session_conn: zbus::Connection,
+    /// Lazily built once and reused: a zbus proxy is a thin handle over
+    /// the connection, so rebuilding it per notification was pure churn.
+    /// Failures are not cached (`get_or_try_init` retries next call).
+    notifications: tokio::sync::OnceCell<NotificationsProxy<'static>>,
 }
 
 impl Platform for LinuxPlatform {
-    type EventStream = tokio_stream::wrappers::UnboundedReceiverStream<PlatformEvent>;
+    type EventStream = tokio_stream::wrappers::ReceiverStream<PlatformEvent>;
 
     async fn notify(&self, title: &str, body: &str) -> Result<()> {
-        let proxy = NotificationsProxy::new(&self.session_conn).await?;
+        let proxy = self
+            .notifications
+            .get_or_try_init(|| NotificationsProxy::new(&self.session_conn))
+            .await?;
         proxy
             .notify(
                 "digital-wellbeing",
@@ -72,7 +85,7 @@ impl LinuxPlatform {
         self.registry.clone()
     }
 
-    pub fn event_tx(&self) -> tokio::sync::mpsc::UnboundedSender<PlatformEvent> {
+    pub fn event_tx(&self) -> tokio::sync::mpsc::Sender<PlatformEvent> {
         self.event_tx.clone()
     }
 }
@@ -91,7 +104,8 @@ impl LinuxPlatformBuilder {
         LinuxPlatform,
         impl Stream<Item = PlatformEvent> + Send + 'static,
     )> {
-        let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (event_tx, event_rx) =
+            tokio::sync::mpsc::channel::<PlatformEvent>(EVENT_CHANNEL_CAPACITY);
         let registry = Arc::new(RwLock::new(PluginRegistry::new()));
 
         let session_conn = match bus_mode {
@@ -103,11 +117,12 @@ impl LinuxPlatformBuilder {
             registry,
             event_tx,
             session_conn,
+            notifications: tokio::sync::OnceCell::new(),
         };
 
         Ok((
             platform,
-            tokio_stream::wrappers::UnboundedReceiverStream::new(event_rx),
+            tokio_stream::wrappers::ReceiverStream::new(event_rx),
         ))
     }
 }

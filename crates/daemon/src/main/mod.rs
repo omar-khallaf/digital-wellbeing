@@ -89,8 +89,12 @@ async fn main() -> Result<()> {
     let platform = Arc::new(platform);
     info!("platform layer ready");
 
+    // Bounded signal channel: senders use `try_send` (drop + throttled
+    // log on overflow, see `EnforcerActor::emit_signal`) rather than
+    // blocking producers or queueing without bound.
+    const SIGNAL_CHANNEL_CAPACITY: usize = 256;
     let (signal_tx, mut signal_rx) =
-        mpsc::unbounded_channel::<wellbeing_daemon::signal::DaemonSignal>();
+        mpsc::channel::<wellbeing_daemon::signal::DaemonSignal>(SIGNAL_CHANNEL_CAPACITY);
 
     let (enforcer_tx, enforcer_rx) =
         mpsc::channel::<wellbeing_daemon::platform::PlatformEvent>(256);

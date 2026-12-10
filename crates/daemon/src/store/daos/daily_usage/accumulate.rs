@@ -4,13 +4,12 @@
 use std::collections::HashMap;
 
 use wellbeing_core::clock::split_by_utc_day;
-use wellbeing_core::{AppClass, Uid, WindowTitle};
+use wellbeing_core::{Uid, WindowTitle};
 
 use super::deltas::{AggKeyApp, AggKeyTitle, OpenFocus};
 
 struct IntervalTarget<'a> {
     app_id: i32,
-    app_class: &'a AppClass,
     title: &'a WindowTitle,
     start_ms: i64,
     end_ms: i64,
@@ -37,7 +36,6 @@ fn accumulate_range(
                 target.uid,
                 AggKeyTitle {
                     date,
-                    app_class: target.app_class.to_string(),
                     app_id: target.app_id,
                     title: target.title.clone(),
                 },
@@ -58,7 +56,6 @@ pub(crate) fn accumulate_closed(
     accumulate_range(
         IntervalTarget {
             app_id: prev.app_id,
-            app_class: &prev.app_class,
             title: &prev.title,
             start_ms: prev.ts_ms,
             end_ms: close_ts_ms,
@@ -81,7 +78,6 @@ pub(crate) fn accumulate_open(
     accumulate_range(
         IntervalTarget {
             app_id: focus.app_id,
-            app_class: &focus.app_class,
             title: &focus.title,
             start_ms: focus.ts_ms,
             end_ms: now_ms,
@@ -118,12 +114,11 @@ fn daily_date_str(ts_ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wellbeing_core::{AppClass, WindowTitle};
+    use wellbeing_core::WindowTitle;
 
     fn test_focus(ts_ms: i64) -> OpenFocus {
         OpenFocus {
             ts_ms,
-            app_class: AppClass::new("test.App").unwrap(),
             app_id: 7,
             title: WindowTitle::new("win"),
         }

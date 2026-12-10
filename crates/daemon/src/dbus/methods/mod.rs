@@ -20,7 +20,7 @@ use zbus::interface;
 use crate::platform::linux::{BridgeManagerProxy, ManagerProxy};
 
 use super::controller::DaemonInterface;
-use super::core::{authenticate, require_root};
+use super::core::require_root;
 use super::signals;
 
 #[interface(name = "org.wellbeing.v1.Controller")]
@@ -30,7 +30,7 @@ impl DaemonInterface {
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> zbus::fdo::Result<Vec<PolicyData>> {
-        let caller = authenticate(conn, header).await?;
+        let caller = self.auth_cache.authenticate(conn, header).await?;
         self.list_for_owner(caller).await
     }
 
@@ -40,7 +40,7 @@ impl DaemonInterface {
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> zbus::fdo::Result<Vec<PolicyData>> {
-        let caller = authenticate(conn, header).await?;
+        let caller = self.auth_cache.authenticate(conn, header).await?;
         require_root(caller)?;
         self.list_for_owner(Uid(uid)).await
     }
@@ -51,7 +51,7 @@ impl DaemonInterface {
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<wellbeing_core::PolicyId> {
-        let caller = authenticate(conn, header).await?;
+        let caller = self.auth_cache.authenticate(conn, header).await?;
         self.create_for_owner(conn, caller, caller, input).await
     }
 
@@ -62,7 +62,7 @@ impl DaemonInterface {
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<wellbeing_core::PolicyId> {
-        let caller = authenticate(conn, header).await?;
+        let caller = self.auth_cache.authenticate(conn, header).await?;
         require_root(caller)?;
         self.create_for_owner(conn, Uid(uid), caller, input).await
     }
@@ -74,7 +74,7 @@ impl DaemonInterface {
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<()> {
-        let caller = authenticate(conn, header).await?;
+        let caller = self.auth_cache.authenticate(conn, header).await?;
         let owner_id =
             policy_handlers::verify_policy_owner(&self.policy_repo, id.0 as i32, caller).await?;
         self.update_for_owner(conn, Uid(owner_id as u32), id, input)
@@ -89,7 +89,7 @@ impl DaemonInterface {
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<()> {
-        let caller = authenticate(conn, header).await?;
+        let caller = self.auth_cache.authenticate(conn, header).await?;
         require_root(caller)?;
         let owner = policy_handlers::verify_policy_owner_for_target(
             &self.policy_repo,
@@ -106,7 +106,7 @@ impl DaemonInterface {
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<()> {
-        let caller = authenticate(conn, header).await?;
+        let caller = self.auth_cache.authenticate(conn, header).await?;
         let owner_id =
             policy_handlers::verify_policy_owner(&self.policy_repo, id.0 as i32, caller).await?;
         self.delete_for_owner(conn, Uid(owner_id as u32), id).await
@@ -119,7 +119,7 @@ impl DaemonInterface {
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<()> {
-        let caller = authenticate(conn, header).await?;
+        let caller = self.auth_cache.authenticate(conn, header).await?;
         require_root(caller)?;
         let owner = policy_handlers::verify_policy_owner_for_target(
             &self.policy_repo,
@@ -139,7 +139,7 @@ impl DaemonInterface {
             .sender()
             .ok_or_else(|| fdo::Error::Failed("no sender".into()))?
             .to_owned();
-        let uid = authenticate(conn, header).await?;
+        let uid = self.auth_cache.authenticate(conn, header).await?;
         let instance = PluginInstanceId::new(&sender_str);
 
         let builder = ManagerProxy::builder(conn)
@@ -155,6 +155,17 @@ impl DaemonInterface {
             let mut reg = self.registry.write().await;
             reg.register(instance, uid, proxy);
         }
+        // A (re-)registration replaces any previous plugin instance
+        // for this uid: its tracked focus may predate a focus change
+        // that happened while the old instance was down, so the
+        // enforcer drops it and re-probes on the next tick. try_send:
+        // if the internal channel is momentarily full, the 5-minute
+        // tracked-focus age bound reseeds by probe anyway, whereas
+        // awaiting here would delay the RegisterPlugin reply behind
+        // a wedged enforcer.
+        let _ = self
+            .policy_tx
+            .try_send(crate::blocking::InternalEvent::PluginRegistered { uid });
 
         // IMPORTANT: the forwarding loop runs in a spawned task instead of
         // inline — the previous inline design caused the D-Bus handler to
@@ -184,7 +195,7 @@ impl DaemonInterface {
             .sender()
             .ok_or_else(|| fdo::Error::Failed("no sender".into()))?
             .to_owned();
-        let uid = authenticate(conn, header).await?;
+        let uid = self.auth_cache.authenticate(conn, header).await?;
         let instance = PluginInstanceId::new(&sender_str);
 
         let builder = BridgeManagerProxy::builder(conn)
@@ -231,7 +242,7 @@ impl DaemonInterface {
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<Vec<BlockedAppEntry>> {
-        let caller = authenticate(conn, header).await?;
+        let caller = self.auth_cache.authenticate(conn, header).await?;
         let blocks = self.blocked_apps.read().await;
         let scope = match caller.0 {
             0 => None,
@@ -246,7 +257,7 @@ impl DaemonInterface {
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<Vec<BlockedAppEntry>> {
-        let caller = authenticate(conn, header).await?;
+        let caller = self.auth_cache.authenticate(conn, header).await?;
         require_root(caller)?;
         let blocks = self.blocked_apps.read().await;
         Ok(query_handlers::blocked_entries_for(&blocks, Some(Uid(uid))))
@@ -257,7 +268,7 @@ impl DaemonInterface {
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<bool> {
-        let caller = authenticate(conn, header).await?;
+        let caller = self.auth_cache.authenticate(conn, header).await?;
         Ok(self.bridge_registry.read().await.contains_uid(&caller))
     }
 
@@ -267,7 +278,7 @@ impl DaemonInterface {
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<bool> {
-        let caller = authenticate(conn, header).await?;
+        let caller = self.auth_cache.authenticate(conn, header).await?;
         require_root(caller)?;
         Ok(self
             .bridge_registry
@@ -281,7 +292,7 @@ impl DaemonInterface {
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<Vec<BlockedDomainEntry>> {
-        let caller = authenticate(conn, header).await?;
+        let caller = self.auth_cache.authenticate(conn, header).await?;
         let blocks = self.blocked_domains.read().await;
         let scope = match caller.0 {
             0 => None,
@@ -296,7 +307,7 @@ impl DaemonInterface {
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<Vec<BlockedDomainEntry>> {
-        let caller = authenticate(conn, header).await?;
+        let caller = self.auth_cache.authenticate(conn, header).await?;
         require_root(caller)?;
         let blocks = self.blocked_domains.read().await;
         Ok(query_handlers::blocked_domains_for(&blocks, Some(Uid(uid))))
@@ -309,7 +320,7 @@ impl DaemonInterface {
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<Vec<AppUsageSummary>> {
-        let caller = authenticate(conn, header).await?;
+        let caller = self.auth_cache.authenticate(conn, header).await?;
         self.reports_repo
             .get_app_usage_summary(&start_date, &end_date, caller.0)
             .await
@@ -324,7 +335,7 @@ impl DaemonInterface {
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<Vec<AppUsageSummary>> {
-        let caller = authenticate(conn, header).await?;
+        let caller = self.auth_cache.authenticate(conn, header).await?;
         require_root(caller)?;
         self.reports_repo
             .get_app_usage_summary(&start_date, &end_date, uid)
@@ -339,7 +350,7 @@ impl DaemonInterface {
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<Vec<DomainUsageSummary>> {
-        let caller = authenticate(conn, header).await?;
+        let caller = self.auth_cache.authenticate(conn, header).await?;
         self.reports_repo
             .get_domain_usage_summary(&start_date, &end_date, caller.0)
             .await
@@ -354,7 +365,7 @@ impl DaemonInterface {
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<Vec<DomainUsageSummary>> {
-        let caller = authenticate(conn, header).await?;
+        let caller = self.auth_cache.authenticate(conn, header).await?;
         require_root(caller)?;
         self.reports_repo
             .get_domain_usage_summary(&start_date, &end_date, uid)
@@ -369,7 +380,7 @@ impl DaemonInterface {
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<Vec<TitleUsageSummary>> {
-        let caller = authenticate(conn, header).await?;
+        let caller = self.auth_cache.authenticate(conn, header).await?;
         self.reports_repo
             .get_title_usage_summary(&start_date, &end_date, caller.0)
             .await
@@ -384,7 +395,7 @@ impl DaemonInterface {
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<Vec<TitleUsageSummary>> {
-        let caller = authenticate(conn, header).await?;
+        let caller = self.auth_cache.authenticate(conn, header).await?;
         require_root(caller)?;
         self.reports_repo
             .get_title_usage_summary(&start_date, &end_date, uid)
@@ -399,7 +410,7 @@ impl DaemonInterface {
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<Vec<CategoryUsageSummary>> {
-        let caller = authenticate(conn, header).await?;
+        let caller = self.auth_cache.authenticate(conn, header).await?;
         self.reports_repo
             .get_category_usage_summary(&start_date, &end_date, caller.0)
             .await
@@ -414,7 +425,7 @@ impl DaemonInterface {
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<Vec<CategoryUsageSummary>> {
-        let caller = authenticate(conn, header).await?;
+        let caller = self.auth_cache.authenticate(conn, header).await?;
         require_root(caller)?;
         self.reports_repo
             .get_category_usage_summary(&start_date, &end_date, uid)
@@ -429,7 +440,7 @@ impl DaemonInterface {
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<Vec<DateTotal>> {
-        let caller = authenticate(conn, header).await?;
+        let caller = self.auth_cache.authenticate(conn, header).await?;
         self.reports_repo
             .get_daily_bar_totals(&start_date, &end_date, caller.0)
             .await
@@ -444,7 +455,7 @@ impl DaemonInterface {
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<Vec<DateTotal>> {
-        let caller = authenticate(conn, header).await?;
+        let caller = self.auth_cache.authenticate(conn, header).await?;
         require_root(caller)?;
         self.reports_repo
             .get_daily_bar_totals(&start_date, &end_date, uid)
@@ -459,7 +470,7 @@ impl DaemonInterface {
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<Vec<DayEventRow>> {
-        let caller = authenticate(conn, header).await?;
+        let caller = self.auth_cache.authenticate(conn, header).await?;
         self.reports_repo
             .get_day_events(caller, start_millis, end_millis)
             .await
@@ -474,7 +485,7 @@ impl DaemonInterface {
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<Vec<DayEventRow>> {
-        let caller = authenticate(conn, header).await?;
+        let caller = self.auth_cache.authenticate(conn, header).await?;
         require_root(caller)?;
         self.reports_repo
             .get_day_events(Uid(uid), start_millis, end_millis)
@@ -488,7 +499,7 @@ impl DaemonInterface {
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<PreMidnightSeed> {
-        let caller = authenticate(conn, header).await?;
+        let caller = self.auth_cache.authenticate(conn, header).await?;
         self.reports_repo
             .get_pre_midnight_seed(caller, before_millis)
             .await
@@ -502,7 +513,7 @@ impl DaemonInterface {
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<PreMidnightSeed> {
-        let caller = authenticate(conn, header).await?;
+        let caller = self.auth_cache.authenticate(conn, header).await?;
         require_root(caller)?;
         self.reports_repo
             .get_pre_midnight_seed(Uid(uid), before_millis)
@@ -525,7 +536,7 @@ impl DaemonInterface {
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<Vec<AppCategoryRow>> {
-        let caller = authenticate(conn, header).await?;
+        let caller = self.auth_cache.authenticate(conn, header).await?;
         self.categorization_repo
             .list_app_categories(caller)
             .await
@@ -539,7 +550,7 @@ impl DaemonInterface {
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<()> {
-        let caller = authenticate(conn, header).await?;
+        let caller = self.auth_cache.authenticate(conn, header).await?;
         // Validate app_class at the boundary — reject empty.
         let app_class = AppClass::new(&app_class)
             .map_err(|_| fdo::Error::InvalidArgs("invalid app_class (empty)".into()))?;
@@ -549,6 +560,13 @@ impl DaemonInterface {
             .await
             .map_err(|e| query_handlers::map_err(e, "update failed"))?;
         let _ = signals::policy_changed(conn, caller).await;
+        // Category assignments feed policy evaluation: invalidate the
+        // enforcer's per-owner caches through the same internal event
+        // policy CRUD uses.
+        let _ = self
+            .policy_tx
+            .send(crate::blocking::InternalEvent::PolicyChanged { owner_id: caller })
+            .await;
         Ok(())
     }
 }

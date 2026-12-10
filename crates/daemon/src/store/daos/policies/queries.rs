@@ -172,9 +172,24 @@ pub(crate) async fn resolve_policies_for_app_full(
     filter_active_by_schedule(conn, table_rows, day_mask, minute).await
 }
 
+/// Label-wise prefix test on reversed patterns, without allocating:
+/// `focused_rev` equals `rev` or continues past it at a label boundary.
+fn rev_prefix_hit(focused_rev: &str, rev: &str) -> bool {
+    focused_rev == rev
+        || (focused_rev.len() > rev.len()
+            && focused_rev.starts_with(rev)
+            && focused_rev.as_bytes()[rev.len()] == b'.')
+}
+
 /// Whether a candidate row applies to `domain`: `Any` always does, a
 /// `Domain` row only when its pattern suffix-matches the focused domain.
-fn domain_row_matches(row: &PolicyTableRow, domain: &DomainPattern) -> bool {
+/// `focused_rev` is the focused domain's reversed form, computed once
+/// by the caller. Rows carrying a reversed value were computed from the
+/// normalized stored pattern at write/backfill time and already passed
+/// the SQL prefix filter, so a label-wise prefix hit is exactly suffix
+/// matching — no re-validation or pattern reconstruction per row. Only
+/// NULL-reversed rows (never backfilled) take the validating path.
+fn domain_row_matches(row: &PolicyTableRow, domain: &DomainPattern, focused_rev: &str) -> bool {
     if row.target_type == 3 {
         return true;
     }
@@ -182,11 +197,7 @@ fn domain_row_matches(row: &PolicyTableRow, domain: &DomainPattern) -> bool {
         return false;
     }
     if let Some(rev) = &row.domain_pattern_rev {
-        let focused_rev = domain.reversed();
-        let prefix_hit = focused_rev == *rev || focused_rev.starts_with(&format!("{rev}."));
-        if !prefix_hit {
-            return false;
-        }
+        return rev_prefix_hit(focused_rev, rev);
     }
     row.domain_pattern
         .as_deref()
@@ -220,7 +231,10 @@ pub(crate) async fn resolve_policies_for_domain(
         policies::PRIORITY,
     );
     let mut result = conn
-        .query(&sql, (uid.0 as i32, focused_rev.clone(), focused_rev))
+        .query(
+            &sql,
+            (uid.0 as i32, focused_rev.clone(), focused_rev.clone()),
+        )
         .await?;
     let mut rows = Vec::new();
     while let Some(row) = result.next().await? {
@@ -228,7 +242,7 @@ pub(crate) async fn resolve_policies_for_domain(
     }
     let candidates: Vec<PolicyTableRow> = rows
         .into_iter()
-        .filter(|row| domain_row_matches(row, domain))
+        .filter(|row| domain_row_matches(row, domain, &focused_rev))
         .collect();
     filter_active_by_schedule(conn, candidates, day_mask, minute).await
 }

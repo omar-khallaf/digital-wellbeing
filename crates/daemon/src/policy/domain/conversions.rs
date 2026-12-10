@@ -36,11 +36,11 @@ impl From<PolicyTableRow> for Policy {
                 PolicyTarget::Category(category.unwrap_or(Category::Uncategorized))
             }
             TargetType::Domain => {
-                let raw = row.domain_pattern.clone().unwrap_or_default();
-                PolicyTarget::Domain(
-                    DomainPattern::new(&raw)
-                        .unwrap_or_else(|_| DomainPattern::new("unknown").unwrap()),
-                )
+                // Stored rows were normalized at the write boundary;
+                // `from_normalized` keeps the "unknown" fallback for
+                // unreadable values without re-running normalization.
+                let raw = row.domain_pattern.as_deref().unwrap_or_default();
+                PolicyTarget::Domain(DomainPattern::from_normalized(raw))
             }
             TargetType::Any => PolicyTarget::Any,
         };

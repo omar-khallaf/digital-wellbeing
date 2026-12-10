@@ -45,7 +45,6 @@ pub(crate) struct AggKeyCategory {
 #[derive(Hash, PartialEq, Eq, Clone, Debug)]
 pub(crate) struct AggKeyTitle {
     pub(crate) date: String,
-    pub(crate) app_class: String,
     pub(crate) app_id: i32,
     pub(crate) title: WindowTitle,
 }
@@ -53,7 +52,6 @@ pub(crate) struct AggKeyTitle {
 /// State carried between iterations: the currently-open focus interval.
 pub(crate) struct OpenFocus {
     pub(crate) ts_ms: i64,
-    pub(crate) app_class: AppClass,
     pub(crate) app_id: i32,
     pub(crate) title: WindowTitle,
 }
@@ -145,7 +143,6 @@ async fn open_focus_from_row(
         .unwrap_or_else(|| WindowTitle::new("(untitled)"));
     Some(OpenFocus {
         ts_ms: row.timestamp,
-        app_class,
         app_id,
         title,
     })
@@ -171,7 +168,6 @@ async fn open_focus_from_event(
         .unwrap_or_else(|| WindowTitle::new("(untitled)"));
     OpenFocus {
         ts_ms,
-        app_class,
         app_id,
         title,
     }
@@ -300,9 +296,6 @@ pub(crate) async fn process_all_deltas(
             date: key.date,
             uid,
             app_id: key.app_id,
-            // app_class stored inside key but app_id is already resolved,
-            // so we can pass it directly.  The title upsert needs no
-            // separate app_class → app_id lookup.
             title: key.title,
             delta_ms,
         })

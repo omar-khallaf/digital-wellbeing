@@ -64,10 +64,7 @@ impl PolicyRepo {
             1 => PolicyTarget::Category(category.unwrap_or(Category::Uncategorized)),
             2 => {
                 let d = row.domain_pattern.unwrap_or_default();
-                PolicyTarget::Domain(
-                    DomainPattern::new(&d)
-                        .unwrap_or_else(|_| DomainPattern::new("unknown").unwrap()),
-                )
+                PolicyTarget::Domain(DomainPattern::from_normalized(&d))
             }
             _ => PolicyTarget::Any,
         };
@@ -90,7 +87,9 @@ impl PolicyRepo {
         let conn = self.pool.client().await?;
         let rows = queries::read_policies(&conn, caller_root, user_id).await?;
 
-        let app_ids: Vec<i32> = rows.iter().filter_map(|r| r.app_id).collect();
+        let mut app_ids: Vec<i32> = rows.iter().filter_map(|r| r.app_id).collect();
+        app_ids.sort_unstable();
+        app_ids.dedup();
         let app_map: HashMap<i32, String> = AppsDao::batch_load_apps(&conn, &app_ids).await?;
 
         // Batch-load schedules: one query instead of N+1.

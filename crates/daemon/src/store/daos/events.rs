@@ -22,6 +22,10 @@ pub struct EventRow {
     pub title: Option<String>,
 }
 
+/// Events per INSERT statement in `batch_insert_events` (5 params each,
+/// so 500 rows = 2,500 bind parameters, inside SQLite/turso limits).
+const EVENT_INSERT_CHUNK: usize = 500;
+
 /// Rows fetched per backward batch when resolving the pre-midnight seed.
 /// Only Resume rows continue the scan past one batch, so typical lookups
 /// read a single batch.
@@ -39,16 +43,21 @@ fn app_class_or_unknown(app_class: Option<String>) -> AppClass {
 pub(crate) struct EventDao;
 
 impl EventDao {
-    /// Insert all events in a single multi-row INSERT statement.
-    /// Replaces N individual INSERTs with one round-trip.
+    /// Insert all events in chunked multi-row INSERT statements.
+    /// Replaces N individual INSERTs with one round-trip per chunk;
+    /// chunking bounds the bind-parameter count per statement (a single
+    /// statement for a full 10k buffer would need 50k parameters).
     pub(crate) async fn batch_insert_events(
         conn: &DbConn,
         events: &[TimedEvent],
     ) -> anyhow::Result<()> {
-        if events.is_empty() {
-            return Ok(());
+        for chunk in events.chunks(EVENT_INSERT_CHUNK) {
+            Self::insert_event_chunk(conn, chunk).await?;
         }
+        Ok(())
+    }
 
+    async fn insert_event_chunk(conn: &DbConn, events: &[TimedEvent]) -> anyhow::Result<()> {
         let n = events.len();
         let cols = format!(
             "{}, {}, {}, {}, {}",
@@ -322,31 +331,49 @@ impl EventDao {
 
     pub(crate) async fn get_uids_with_open_intervals(conn: &DbConn) -> anyhow::Result<Vec<Uid>> {
         // Discriminants derived from the enum (not hardcoded):
-        // Focus = 0 opens an interval; IGNORED_BY_MEASUREMENT = (Idle = 2, Resume = 3).
+        // Focus = 0 opens an interval; IGNORED_BY_MEASUREMENT = (Resume = 3).
         let focus: i32 = EventType::Focus.into();
         let ignored: Vec<i32> = EventType::IGNORED_BY_MEASUREMENT
             .iter()
             .map(|&et| i32::from(et))
             .collect();
+        let ignored_ph: Vec<&str> = ignored.iter().map(|_| "?").collect();
+        let ignored_list = ignored_ph.join(", ");
+        // Loose index scan: the recursive CTE enumerates distinct user_ids
+        // with one covering-index SEARCH per user on
+        // idx_events_user_type_ts_id(user_id, event_type, timestamp, id),
+        // then a correlated LIMIT 1 per user (idx_events_user_ts backward
+        // scan) fetches that user's latest non-ignored event. Cost is
+        // O(users + trailing ignored rows), not O(history): no window
+        // function or sort over the append-only log. Ordering
+        // (timestamp DESC, id DESC) preserves the previous ROW_NUMBER
+        // semantics, including same-timestamp id tie-breaks.
         let sql = format!(
-            "SELECT {} FROM (SELECT {}, {}, ROW_NUMBER() OVER (PARTITION BY {} ORDER BY {} DESC, {} DESC) AS rn FROM {} WHERE {} NOT IN ({})) WHERE rn = 1 AND {} = {}",
-            events::USER_ID,
-            events::USER_ID,
-            events::EVENT_TYPE,
-            events::USER_ID,
-            events::TIMESTAMP,
-            events::ID,
-            events::TABLE,
-            events::EVENT_TYPE,
-            ignored
-                .iter()
-                .map(|v| v.to_string())
-                .collect::<Vec<_>>()
-                .join(", "),
-            events::EVENT_TYPE,
-            focus,
+            "WITH RECURSIVE u({uid}) AS (\
+                 SELECT MIN({uid}) FROM {table} WHERE {etype} NOT IN ({ignored}) \
+                 UNION ALL \
+                 SELECT (SELECT MIN({uid}) FROM {table} \
+                         WHERE {uid} > u.{uid} AND {etype} NOT IN ({ignored})) \
+                 FROM u WHERE u.{uid} IS NOT NULL\
+             ) \
+             SELECT u.{uid} FROM u \
+             WHERE u.{uid} IS NOT NULL \
+             AND (SELECT e.{etype} FROM {table} e \
+                  WHERE e.{uid} = u.{uid} AND e.{etype} NOT IN ({ignored}) \
+                  ORDER BY e.{ts} DESC, e.{id} DESC LIMIT 1) = ?",
+            uid = events::USER_ID,
+            etype = events::EVENT_TYPE,
+            ts = events::TIMESTAMP,
+            id = events::ID,
+            table = events::TABLE,
+            ignored = ignored_list,
         );
-        let mut result = conn.query(&sql, ()).await?;
+        let mut params: Vec<Value> = Vec::with_capacity(3 * ignored.len() + 1);
+        for _ in 0..3 {
+            params.extend(ignored.iter().map(|&v| Value::from(v)));
+        }
+        params.push(Value::from(focus));
+        let mut result = conn.query(&sql, params_from_iter(params)).await?;
         let mut uids = Vec::new();
         while let Some(row) = result.next().await? {
             let user_id: i32 = row.get(0)?;
@@ -617,5 +644,58 @@ mod tests {
 
         assert!(seed.found);
         assert_eq!(seed.timestamp, 1000);
+    }
+
+    /// Given a latest Focus, when open intervals are queried, then the
+    /// user is reported open; a user whose latest event is Unfocus or
+    /// Idle is not, and Resume after a Focus keeps the interval open.
+    #[tokio::test]
+    async fn open_intervals_detect_open_only_per_user() {
+        let (_tmp, _pool, conn) = setup_conn().await;
+        insert_event(&conn, 1000, EventType::Focus, 1000, "org.mozilla.Firefox").await;
+        insert_event(&conn, 1001, EventType::Focus, 1000, "org.mozilla.Firefox").await;
+        insert_event(&conn, 1001, EventType::Unfocus, 1500, "org.mozilla.Firefox").await;
+        insert_event(&conn, 1002, EventType::Focus, 1000, "org.mozilla.Firefox").await;
+        insert_event(&conn, 1002, EventType::Idle, 1500, "org.mozilla.Firefox").await;
+        insert_event(&conn, 1003, EventType::Focus, 1000, "org.mozilla.Firefox").await;
+        insert_event(&conn, 1003, EventType::Resume, 1500, "org.mozilla.Firefox").await;
+
+        let uids = EventDao::get_uids_with_open_intervals(&conn)
+            .await
+            .expect("open intervals");
+
+        assert_eq!(uids, vec![Uid(1000), Uid(1003)]);
+    }
+
+    /// Given same-timestamp Focus/Unfocus pairs, when open intervals are
+    /// queried, then the higher-id row wins in both orders.
+    #[tokio::test]
+    async fn open_intervals_same_timestamp_tie_breaks_on_id() {
+        let (_tmp, _pool, conn) = setup_conn().await;
+        // Focus then Unfocus at the same ts → closed.
+        insert_event(&conn, 1000, EventType::Focus, 1000, "org.mozilla.Firefox").await;
+        insert_event(&conn, 1000, EventType::Unfocus, 1000, "org.mozilla.Firefox").await;
+        // Unfocus then Focus at the same ts → open.
+        insert_event(&conn, 1001, EventType::Unfocus, 1000, "org.mozilla.Firefox").await;
+        insert_event(&conn, 1001, EventType::Focus, 1000, "org.mozilla.Firefox").await;
+
+        let uids = EventDao::get_uids_with_open_intervals(&conn)
+            .await
+            .expect("open intervals");
+
+        assert_eq!(uids, vec![Uid(1001)]);
+    }
+
+    /// Given an empty events table, when open intervals are queried,
+    /// then no users are reported.
+    #[tokio::test]
+    async fn open_intervals_empty_history_returns_empty() {
+        let (_tmp, _pool, conn) = setup_conn().await;
+
+        let uids = EventDao::get_uids_with_open_intervals(&conn)
+            .await
+            .expect("open intervals");
+
+        assert!(uids.is_empty());
     }
 }

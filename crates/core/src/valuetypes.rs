@@ -328,11 +328,25 @@ const DOMAIN_FORBIDDEN: &[char] = &[
 ];
 
 /// Trim, lowercase, and strip one leading `*.` or `.` plus one trailing `.`.
+/// Mutates the single `to_lowercase` allocation in place (no second copy).
 fn normalize_domain(s: &str) -> String {
-    let lowered = s.trim().to_lowercase();
-    let stripped = lowered.strip_prefix("*.").unwrap_or(&lowered);
-    let stripped = stripped.strip_prefix('.').unwrap_or(stripped);
-    stripped.strip_suffix('.').unwrap_or(stripped).to_string()
+    let mut normalized = s.trim().to_lowercase();
+    if normalized.starts_with("*.") {
+        normalized.drain(..2);
+    }
+    if normalized.starts_with('.') {
+        normalized.drain(..1);
+    }
+    if normalized.ends_with('.') {
+        normalized.pop();
+    }
+    normalized
+}
+
+/// Whether `s` is already in normalized form (valid, lowercase, no
+/// trim/prefix/suffix residue) — i.e. `normalize_domain(s) == s`.
+fn is_normalized_domain(s: &str) -> bool {
+    validate_domain(s).is_ok() && !s.chars().any(|c| c.is_uppercase())
 }
 
 /// Reject empty results, whitespace/forbidden chars, and empty labels.
@@ -362,6 +376,19 @@ impl DomainPattern {
         let normalized = normalize_domain(s);
         validate_domain(&normalized)?;
         Ok(Self(normalized))
+    }
+
+    /// Construct from a stored value that was validated and normalized
+    /// at the write boundary (database rows). Skips the normalize
+    /// allocation; values that are not already normalized fall back to
+    /// `"unknown"`, the same fallback DB reads use for unreadable rows.
+    /// External input must go through [`DomainPattern::new`] instead.
+    pub fn from_normalized(s: &str) -> Self {
+        if is_normalized_domain(s) {
+            Self(s.to_owned())
+        } else {
+            Self("unknown".to_owned())
+        }
     }
 
     pub fn as_str(&self) -> &str {
@@ -466,6 +493,37 @@ mod tests {
         let cafe = pat("café.com");
         assert!(cafe.matches(&pat("www.café.com")));
         assert!(!cafe.matches(&pat("xcafé.com")));
+    }
+
+    #[test]
+    fn domain_pattern_from_normalized_accepts_only_normalized_values() {
+        // Given stored normalized values, When constructed via the
+        // stored-row path, Then they round-trip unchanged.
+        assert_eq!(
+            DomainPattern::from_normalized("youtube.com").as_str(),
+            "youtube.com"
+        );
+        assert_eq!(
+            DomainPattern::from_normalized("localhost").as_str(),
+            "localhost"
+        );
+        // Given non-normalized or invalid stored values, Then they fall
+        // back to "unknown" (never an unnormalized instance).
+        for bad in [
+            "YouTube.COM",
+            "*.youtube.com",
+            ".youtube.com",
+            "youtube.com.",
+            "you tube.com",
+            "a..b.com",
+            "",
+        ] {
+            assert_eq!(
+                DomainPattern::from_normalized(bad).as_str(),
+                "unknown",
+                "expected fallback: {bad:?}"
+            );
+        }
     }
 
     #[test]

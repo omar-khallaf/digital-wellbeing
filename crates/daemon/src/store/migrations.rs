@@ -127,8 +127,9 @@ pub async fn run_migrations(conn: &DbConn) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Fill `domain_pattern_rev` for domain policies missing it. Idempotent:
-/// only NULL-reversed rows are read, and each update re-checks NULL.
+/// Fill `domain_pattern_rev` (and normalize `domain_pattern`) for
+/// domain policies missing the reversed value. Idempotent: only
+/// NULL-reversed rows are read, and each update re-checks NULL.
 ///
 /// Rows whose stored pattern no longer validates keep a NULL reversed
 /// value; domain resolution still considers them and post-filters.
@@ -150,14 +151,19 @@ pub(crate) async fn backfill_domain_pattern_revs(conn: &DbConn) -> anyhow::Resul
     drop(result);
     for (id, pattern) in pending {
         if let Ok(valid) = DomainPattern::new(&pattern) {
+            // Rewrite the pattern to its normalized form alongside the
+            // reversed value, so DB readers can trust the stored form
+            // (see `DomainPattern::from_normalized`).
             let update = format!(
-                "UPDATE {} SET {} = ?1 WHERE {} = ?2 AND {} IS NULL",
+                "UPDATE {} SET {} = ?1, {} = ?2 WHERE {} = ?3 AND {} IS NULL",
                 policies::TABLE,
                 policies::DOMAIN_PATTERN_REV,
+                policies::DOMAIN_PATTERN,
                 policies::ID,
                 policies::DOMAIN_PATTERN_REV,
             );
-            conn.execute(&update, (valid.reversed(), id)).await?;
+            conn.execute(&update, (valid.reversed(), valid.to_string(), id))
+                .await?;
         }
     }
     Ok(())

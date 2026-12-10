@@ -12,7 +12,7 @@ use crate::platform::PlatformEvent;
 pub fn spawn_event_forwarder(
     handle: tokio::runtime::Handle,
     ev_rx: tokio::sync::mpsc::Receiver<PlatformEvent>,
-    ev_tx: tokio::sync::mpsc::UnboundedSender<PlatformEvent>,
+    ev_tx: tokio::sync::mpsc::Sender<PlatformEvent>,
 ) {
     spawn_event_forwarder_with_cleanup(handle, ev_rx, ev_tx, || async {});
 }
@@ -22,7 +22,7 @@ pub fn spawn_event_forwarder(
 pub fn spawn_event_forwarder_with_cleanup<F, Fut>(
     handle: tokio::runtime::Handle,
     ev_rx: tokio::sync::mpsc::Receiver<PlatformEvent>,
-    ev_tx: tokio::sync::mpsc::UnboundedSender<PlatformEvent>,
+    ev_tx: tokio::sync::mpsc::Sender<PlatformEvent>,
     on_end: F,
 ) where
     F: FnOnce() -> Fut + Send + 'static,
@@ -32,7 +32,11 @@ pub fn spawn_event_forwarder_with_cleanup<F, Fut>(
         use futures::StreamExt;
         let mut stream = tokio_stream::wrappers::ReceiverStream::new(ev_rx);
         while let Some(event) = stream.next().await {
-            if ev_tx.send(event).is_err() {
+            // Bounded channel: `send().await` applies backpressure to
+            // this forwarder (and through the per-plugin channel to
+            // the plugin signal task) instead of dropping focus events
+            // or queueing them unboundedly.
+            if ev_tx.send(event).await.is_err() {
                 break;
             }
         }

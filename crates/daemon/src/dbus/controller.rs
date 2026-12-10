@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use tokio::sync::{RwLock, mpsc, mpsc::UnboundedSender};
+use tokio::sync::{RwLock, mpsc};
 use wellbeing_core::{Clock, PluginInstanceId, Uid};
 
 use futures::StreamExt;
@@ -39,7 +39,7 @@ pub struct DaemonInterfaceConfig {
     pub categorization_repo: CategorizationRepo,
     pub reports_repo: ReportsRepo,
     pub registry: Arc<RwLock<PluginRegistry>>,
-    pub event_tx: UnboundedSender<PlatformEvent>,
+    pub event_tx: mpsc::Sender<PlatformEvent>,
     pub clock: Box<dyn Clock>,
     pub blocked_apps: BlockedAppsMap,
     pub blocked_domains: BlockedDomainsMap,
@@ -143,12 +143,16 @@ pub struct DaemonInterface {
     pub(crate) reports_repo: ReportsRepo,
     pub(crate) registry: Arc<RwLock<PluginRegistry>>,
     pub(crate) bridge_registry: Arc<RwLock<BridgeRegistry>>,
-    pub(crate) event_tx: UnboundedSender<PlatformEvent>,
+    pub(crate) event_tx: mpsc::Sender<PlatformEvent>,
     pub(crate) clock: Box<dyn Clock>,
     pub(crate) blocked_apps: BlockedAppsMap,
     pub(crate) blocked_domains: BlockedDomainsMap,
     pub(crate) policy_tx: mpsc::Sender<InternalEvent>,
     pub(crate) tokio_handle: tokio::runtime::Handle,
+    /// Sender→uid resolutions for this serving connection (see
+    /// `core::AuthCache`); fresh per interface instance, so the
+    /// watchdog's re-acquired connection never inherits stale mappings.
+    pub(crate) auth_cache: std::sync::Arc<super::core::AuthCache>,
 }
 
 impl DaemonInterface {
@@ -177,6 +181,7 @@ impl DaemonInterface {
             blocked_domains,
             policy_tx,
             tokio_handle,
+            auth_cache: std::sync::Arc::new(super::core::AuthCache::default()),
         }
     }
 }
