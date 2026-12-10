@@ -68,6 +68,23 @@ impl App {
                     state.delegate_mut().items = entries;
                 });
             }
+
+            // Push pie data into the chart entities; each notifies only
+            // its own subtree (kit hover repaints then stay chart-local).
+            if let Some(view) = &self.pie_app_view {
+                let slices = vm.pie_app.clone();
+                view.update(cx, |state, cx| {
+                    state.slices = slices;
+                    cx.notify();
+                });
+            }
+            if let Some(view) = &self.pie_category_view {
+                let slices = vm.pie_category.clone();
+                view.update(cx, |state, cx| {
+                    state.slices = slices;
+                    cx.notify();
+                });
+            }
         }
 
         if let Some(ref vm) = self.reports_vm {
@@ -122,6 +139,14 @@ impl App {
             if let Some(list) = &self.rep_titles_list {
                 list.update(cx, |state, _| {
                     state.delegate_mut().items = entries;
+                });
+            }
+
+            if let Some(view) = &self.daily_bar_view {
+                let data = vm.bar_chart.clone();
+                view.update(cx, |state, cx| {
+                    state.data = data;
+                    cx.notify();
                 });
             }
         }

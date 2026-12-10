@@ -14,6 +14,7 @@ use gpui_component::list::ListState;
 use wellbeing_core::AppClass;
 
 use super::domain::{AppState, Tab};
+use crate::chart::{DailyBarChartView, PieChartView};
 use crate::components::{
     DashAppsDelegate, DashTitlesDelegate, PolListDelegate, RepAppsDelegate, RepDomainsDelegate,
     RepTitlesDelegate,
@@ -69,6 +70,12 @@ pub struct App {
     // Lazily initialised during the first `render()` pass, then reused.
 
     // Dashboard
+    /// Chart entities owning the kit plots: hover notify from a plot
+    /// targets the painting view, so these scope chart repaints to the
+    /// chart subtree. State pushed from `sync_list_delegates`.
+    pub(crate) pie_app_view: Option<Entity<PieChartView>>,
+    pub(crate) pie_category_view: Option<Entity<PieChartView>>,
+    pub(crate) daily_bar_view: Option<Entity<DailyBarChartView<crate::reports::DailyBar>>>,
     pub(crate) dash_apps_list: Option<Entity<ListState<DashAppsDelegate>>>,
     pub(crate) dash_titles_list: Option<Entity<ListState<DashTitlesDelegate>>>,
 
@@ -113,6 +120,9 @@ impl App {
             reports_refresh_tx: None,
             pol_refresh_tx: None,
 
+            pie_app_view: None,
+            pie_category_view: None,
+            daily_bar_view: None,
             dash_apps_list: None,
             dash_titles_list: None,
             rep_apps_list: None,

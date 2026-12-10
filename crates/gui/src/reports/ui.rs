@@ -13,7 +13,7 @@ use gpui_component::list::ListState;
 use gpui_component::scroll::ScrollableMask;
 use gpui_component::{h_flex, v_flex};
 
-use crate::chart::DailyBarChart;
+use crate::chart::DailyBarChartView;
 use crate::components::{
     self as cmp, Card, RepAppsDelegate, RepDomainsDelegate, RepTitlesDelegate, TimeRangeSelector,
     format_duration,
@@ -21,7 +21,7 @@ use crate::components::{
 use crate::dashboard::DayTimelineRow;
 use crate::theme::{self, rad, sp};
 
-use super::domain::ReportsViewModel;
+use super::domain::{DailyBar, ReportsViewModel};
 
 type PresetHandler = Box<dyn Fn(wellbeing_core::DateRange, &mut gpui::App)>;
 
@@ -41,6 +41,7 @@ pub struct ReportsView {
     pub apps_list: Entity<ListState<RepAppsDelegate>>,
     pub domains_list: Entity<ListState<RepDomainsDelegate>>,
     pub titles_list: Entity<ListState<RepTitlesDelegate>>,
+    pub daily_bar_view: Entity<DailyBarChartView<DailyBar>>,
     pub date_opts: DateRangeOptions,
 }
 
@@ -107,16 +108,7 @@ impl RenderOnce for ReportsView {
                 RenderOnce::render(
                     Card {
                         title: Some("Daily Screen Time".into()),
-                        children: vec![
-                            RenderOnce::render(
-                                DailyBarChart {
-                                    data: self.vm.bar_chart.clone(),
-                                },
-                                window,
-                                cx,
-                            )
-                            .into_any_element(),
-                        ],
+                        children: vec![self.daily_bar_view.clone().into_any_element()],
                     },
                     window,
                     cx,
@@ -251,21 +243,29 @@ impl RenderOnce for ReportsView {
     }
 }
 
+/// List + chart entities for the reports screen, bundled to keep
+/// `render_reports_view` argument count within limits.
+pub struct ReportsEntities {
+    pub apps_list: Entity<ListState<RepAppsDelegate>>,
+    pub domains_list: Entity<ListState<RepDomainsDelegate>>,
+    pub titles_list: Entity<ListState<RepTitlesDelegate>>,
+    pub daily_bar_view: Entity<DailyBarChartView<DailyBar>>,
+}
+
 pub fn render_reports_view(
     window: &mut Window,
     cx: &mut App,
     vm: &Arc<ReportsViewModel>,
-    apps_list: &Entity<ListState<RepAppsDelegate>>,
-    domains_list: &Entity<ListState<RepDomainsDelegate>>,
-    titles_list: &Entity<ListState<RepTitlesDelegate>>,
+    entities: &ReportsEntities,
     date_opts: DateRangeOptions,
 ) -> impl IntoElement {
     RenderOnce::render(
         ReportsView {
             vm: vm.clone(),
-            apps_list: apps_list.clone(),
-            domains_list: domains_list.clone(),
-            titles_list: titles_list.clone(),
+            apps_list: entities.apps_list.clone(),
+            domains_list: entities.domains_list.clone(),
+            titles_list: entities.titles_list.clone(),
+            daily_bar_view: entities.daily_bar_view.clone(),
             date_opts,
         },
         window,

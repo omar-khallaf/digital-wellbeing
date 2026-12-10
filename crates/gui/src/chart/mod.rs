@@ -139,6 +139,23 @@ impl<T: HasBarData + Clone + 'static> RenderOnce for DailyBarChart<T> {
     }
 }
 
+/// [`DailyBarChart`] as its own entity: kit chart hover notifies the
+/// painting view, so owning the chart here scopes hover repaints to this
+/// subtree instead of the whole App window. State is pushed from the
+/// VM sync path (`sync_list_delegates`).
+pub struct DailyBarChartView<T: HasBarData + Clone + 'static> {
+    pub data: Vec<T>,
+}
+
+impl<T: HasBarData + Clone + 'static> Render for DailyBarChartView<T> {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        DailyBarChart {
+            data: self.data.clone(),
+        }
+        .render(window, cx)
+    }
+}
+
 /// Render a donut pie chart with optional legend below it.
 ///
 /// `id` must be unique per panel instance: the kit PieChart defaults to a
@@ -257,6 +274,23 @@ impl RenderOnce for PieChartPanel {
             .child(chart)
             .child(legend)
             .into_any_element()
+    }
+}
+
+/// [`PieChartPanel`] as its own entity (see [`DailyBarChartView`] for why).
+pub struct PieChartView {
+    pub id: &'static str,
+    pub slices: Vec<Arc<Slice>>,
+}
+
+impl Render for PieChartView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        PieChartPanel {
+            id: self.id,
+            slices: self.slices.clone(),
+            show_legend: true,
+        }
+        .render(window, cx)
     }
 }
 

@@ -22,6 +22,7 @@ use gpui_component::ActiveTheme;
 use gpui_component::list::ListState;
 use gpui_component::{h_flex, v_flex};
 
+use crate::chart::{DailyBarChartView, PieChartView};
 use crate::components::{
     DashAppsDelegate, DashTitlesDelegate, PolListDelegate, RepAppsDelegate, RepDomainsDelegate,
     RepTitlesDelegate,
@@ -63,6 +64,38 @@ impl Render for App {
                 selected_id: None,
             };
             self.pol_list = Some(cx.new(|cx| ListState::new(delegate, window, cx)));
+        }
+        // Seeded from the current VMs so a VM that arrived before first
+        // render is not missed until the next sync push.
+        if self.pie_app_view.is_none() {
+            let slices = self
+                .dashboard_vm
+                .as_ref()
+                .map(|vm| vm.pie_app.clone())
+                .unwrap_or_default();
+            self.pie_app_view = Some(cx.new(|_| PieChartView {
+                id: "pie-by-app",
+                slices,
+            }));
+        }
+        if self.pie_category_view.is_none() {
+            let slices = self
+                .dashboard_vm
+                .as_ref()
+                .map(|vm| vm.pie_category.clone())
+                .unwrap_or_default();
+            self.pie_category_view = Some(cx.new(|_| PieChartView {
+                id: "pie-by-category",
+                slices,
+            }));
+        }
+        if self.daily_bar_view.is_none() {
+            let data = self
+                .reports_vm
+                .as_ref()
+                .map(|vm| vm.bar_chart.clone())
+                .unwrap_or_default();
+            self.daily_bar_view = Some(cx.new(|_| DailyBarChartView { data }));
         }
 
         let mode = self.mode_label();

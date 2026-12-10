@@ -17,7 +17,7 @@ use gpui_component::list::ListState;
 use gpui_component::scroll::ScrollableMask;
 use gpui_component::{h_flex, v_flex};
 
-use crate::chart::{EmptyState, PieChartPanel};
+use crate::chart::{EmptyState, PieChartView};
 use crate::components::{
     self as cmp, Card, DashAppsDelegate, DashTitlesDelegate, StatCard, format_duration,
 };
@@ -31,6 +31,8 @@ pub struct DashboardView {
     pub vm: Arc<DashboardViewModel>,
     pub apps_list: Entity<ListState<DashAppsDelegate>>,
     pub titles_list: Entity<ListState<DashTitlesDelegate>>,
+    pub pie_app_view: Entity<PieChartView>,
+    pub pie_category_view: Entity<PieChartView>,
 }
 
 impl RenderOnce for DashboardView {
@@ -119,18 +121,7 @@ impl RenderOnce for DashboardView {
                         RenderOnce::render(
                             Card {
                                 title: Some("By App".into()),
-                                children: vec![
-                                    RenderOnce::render(
-                                        PieChartPanel {
-                                            id: "pie-by-app",
-                                            slices: self.vm.pie_app.clone(),
-                                            show_legend: true,
-                                        },
-                                        window,
-                                        cx,
-                                    )
-                                    .into_any_element(),
-                                ],
+                                children: vec![self.pie_app_view.clone().into_any_element()],
                             },
                             window,
                             cx,
@@ -141,18 +132,7 @@ impl RenderOnce for DashboardView {
                         RenderOnce::render(
                             Card {
                                 title: Some("By Category".into()),
-                                children: vec![
-                                    RenderOnce::render(
-                                        PieChartPanel {
-                                            id: "pie-by-category",
-                                            slices: self.vm.pie_category.clone(),
-                                            show_legend: true,
-                                        },
-                                        window,
-                                        cx,
-                                    )
-                                    .into_any_element(),
-                                ],
+                                children: vec![self.pie_category_view.clone().into_any_element()],
                             },
                             window,
                             cx,
@@ -266,12 +246,16 @@ pub fn render_dashboard_view(
     vm: &Arc<DashboardViewModel>,
     apps_list: &Entity<ListState<DashAppsDelegate>>,
     titles_list: &Entity<ListState<DashTitlesDelegate>>,
+    pie_app_view: &Entity<PieChartView>,
+    pie_category_view: &Entity<PieChartView>,
 ) -> impl IntoElement {
     RenderOnce::render(
         DashboardView {
             vm: vm.clone(),
             apps_list: apps_list.clone(),
             titles_list: titles_list.clone(),
+            pie_app_view: pie_app_view.clone(),
+            pie_category_view: pie_category_view.clone(),
         },
         window,
         cx,

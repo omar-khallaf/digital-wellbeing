@@ -69,67 +69,87 @@ impl App {
             .min_h_0()
             .overflow_y_scrollbar()
             .p(sp::LG)
-            .child(match active_tab {
-                Tab::Dashboard => RenderOnce::render(
-                    DashboardContent {
-                        vm: self.dashboard_vm.clone(),
-                        apps_list: self.dash_apps_list.clone(),
-                        titles_list: self.dash_titles_list.clone(),
-                    },
-                    window,
-                    cx,
-                )
-                .into_any_element(),
-                Tab::Policies => {
-                    let entity = cx.entity();
-                    let vm = self.policies_vm.clone();
-                    let pol_list = self.pol_list.clone();
-                    let editor_slot = vm.as_ref().map(|vm| {
-                        self.render_editor(window, cx, vm, entity.clone())
-                            .into_any_element()
-                    });
-                    RenderOnce::render(
-                        PoliciesContent {
-                            vm,
-                            pol_list,
-                            entity,
-                            editor_slot,
+            // Scope stays mounted across tab switches, so chart appears
+            // finished inside a chart entity are not replayed on return.
+            .child(gpui_component::plot::PlotAppearScope::new(
+                "chart-appear-scope",
+                match active_tab {
+                    Tab::Dashboard => RenderOnce::render(
+                        DashboardContent {
+                            vm: self.dashboard_vm.clone(),
+                            apps_list: self.dash_apps_list.clone(),
+                            titles_list: self.dash_titles_list.clone(),
+                            pie_app_view: self.pie_app_view.clone(),
+                            pie_category_view: self.pie_category_view.clone(),
                         },
                         window,
                         cx,
                     )
-                    .into_any_element()
-                }
-                Tab::Reports => {
-                    let apply_entity = app_entity.clone();
-                    let apply_range = make_on_range(app_entity.clone());
-                    let on_apply_custom = move |gpui_app: &mut gpui::App| {
-                        if let Some(range) = apply_entity.read(gpui_app).custom_range_pending {
-                            apply_range(range, gpui_app);
-                        }
-                    };
-                    let date_opts = reports::DateRangeOptions {
-                        show_custom,
-                        date_picker,
-                        apply_enabled,
-                        on_preset: Box::new(make_on_range(app_entity.clone())),
-                        on_toggle_custom: Box::new(toggle_custom.clone()),
-                        on_apply_custom: Box::new(on_apply_custom),
-                    };
-                    RenderOnce::render(
-                        ReportsContent {
-                            vm: self.reports_vm.clone(),
-                            apps_list: self.rep_apps_list.clone(),
-                            domains_list: self.rep_domains_list.clone(),
-                            titles_list: self.rep_titles_list.clone(),
-                            date_opts,
-                        },
-                        window,
-                        cx,
-                    )
-                    .into_any_element()
-                }
-            })
+                    .into_any_element(),
+                    Tab::Policies => {
+                        let entity = cx.entity();
+                        let vm = self.policies_vm.clone();
+                        let pol_list = self.pol_list.clone();
+                        let editor_slot = vm.as_ref().map(|vm| {
+                            self.render_editor(window, cx, vm, entity.clone())
+                                .into_any_element()
+                        });
+                        RenderOnce::render(
+                            PoliciesContent {
+                                vm,
+                                pol_list,
+                                entity,
+                                editor_slot,
+                            },
+                            window,
+                            cx,
+                        )
+                        .into_any_element()
+                    }
+                    Tab::Reports => {
+                        let apply_entity = app_entity.clone();
+                        let apply_range = make_on_range(app_entity.clone());
+                        let on_apply_custom = move |gpui_app: &mut gpui::App| {
+                            if let Some(range) = apply_entity.read(gpui_app).custom_range_pending {
+                                apply_range(range, gpui_app);
+                            }
+                        };
+                        let date_opts = reports::DateRangeOptions {
+                            show_custom,
+                            date_picker,
+                            apply_enabled,
+                            on_preset: Box::new(make_on_range(app_entity.clone())),
+                            on_toggle_custom: Box::new(toggle_custom.clone()),
+                            on_apply_custom: Box::new(on_apply_custom),
+                        };
+                        RenderOnce::render(
+                            ReportsContent {
+                                vm: self.reports_vm.clone(),
+                                entities: match (
+                                    &self.rep_apps_list,
+                                    &self.rep_domains_list,
+                                    &self.rep_titles_list,
+                                    &self.daily_bar_view,
+                                ) {
+                                    (Some(a), Some(d), Some(t), Some(b)) => {
+                                        Some(reports::ReportsEntities {
+                                            apps_list: a.clone(),
+                                            domains_list: d.clone(),
+                                            titles_list: t.clone(),
+                                            daily_bar_view: b.clone(),
+                                        })
+                                    }
+                                    _ => None,
+                                },
+                                date_opts,
+                            },
+                            window,
+                            cx,
+                        )
+                        .into_any_element()
+                    }
+                },
+            ))
             .into_any_element()
     }
 }

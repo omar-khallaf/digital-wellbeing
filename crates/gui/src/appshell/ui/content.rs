@@ -9,7 +9,7 @@ use gpui_component::v_flex;
 use crate::app::App;
 use crate::components::{
     CategoriesSection, DashAppsDelegate, DashTitlesDelegate, PolListDelegate, PolicyHeader,
-    PolicyListCard, RepAppsDelegate, RepDomainsDelegate, RepTitlesDelegate,
+    PolicyListCard,
 };
 use crate::dashboard;
 use crate::policies;
@@ -40,13 +40,30 @@ pub struct DashboardContent {
     pub vm: Option<Arc<dashboard::DashboardViewModel>>,
     pub apps_list: Option<Entity<ListState<DashAppsDelegate>>>,
     pub titles_list: Option<Entity<ListState<DashTitlesDelegate>>>,
+    pub pie_app_view: Option<Entity<crate::chart::PieChartView>>,
+    pub pie_category_view: Option<Entity<crate::chart::PieChartView>>,
 }
 
 impl RenderOnce for DashboardContent {
     fn render(self, window: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
-        match (&self.vm, &self.apps_list, &self.titles_list) {
-            (Some(vm), Some(apps), Some(titles)) => {
-                dashboard::render_dashboard_view(window, cx, vm, apps, titles).into_any_element()
+        match (
+            &self.vm,
+            &self.apps_list,
+            &self.titles_list,
+            &self.pie_app_view,
+            &self.pie_category_view,
+        ) {
+            (Some(vm), Some(apps), Some(titles), Some(pie_app), Some(pie_category)) => {
+                dashboard::render_dashboard_view(
+                    window,
+                    cx,
+                    vm,
+                    apps,
+                    titles,
+                    pie_app,
+                    pie_category,
+                )
+                .into_any_element()
             }
             _ => RenderOnce::render(LoadingState, window, cx).into_any_element(),
         }
@@ -55,9 +72,7 @@ impl RenderOnce for DashboardContent {
 
 pub struct ReportsContent {
     pub vm: Option<Arc<reports::ReportsViewModel>>,
-    pub apps_list: Option<Entity<ListState<RepAppsDelegate>>>,
-    pub domains_list: Option<Entity<ListState<RepDomainsDelegate>>>,
-    pub titles_list: Option<Entity<ListState<RepTitlesDelegate>>>,
+    pub entities: Option<reports::ReportsEntities>,
     pub date_opts: reports::DateRangeOptions,
 }
 
@@ -65,15 +80,12 @@ impl RenderOnce for ReportsContent {
     fn render(self, window: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
         let Self {
             vm,
-            apps_list,
-            domains_list,
-            titles_list,
+            entities,
             date_opts,
         } = self;
-        match (&vm, &apps_list, &domains_list, &titles_list) {
-            (Some(vm), Some(apps), Some(domains), Some(titles)) => {
-                reports::render_reports_view(window, cx, vm, apps, domains, titles, date_opts)
-                    .into_any_element()
+        match (&vm, &entities) {
+            (Some(vm), Some(entities)) => {
+                reports::render_reports_view(window, cx, vm, entities, date_opts).into_any_element()
             }
             _ => RenderOnce::render(LoadingState, window, cx).into_any_element(),
         }
