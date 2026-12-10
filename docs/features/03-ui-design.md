@@ -1,4 +1,4 @@
-# UI Design — gpui-component Screens
+# UI Design — gpui-kit Screens
 
 The GUI renders with gpui's retained-mode component tree. All data arrives via
 the in-memory cache; this file covers screen layout, component identification,

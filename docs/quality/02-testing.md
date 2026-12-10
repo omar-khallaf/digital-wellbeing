@@ -34,10 +34,16 @@ state verifies that the decision was persisted correctly. Both are required —
 events are ephemeral (they exit the actor boundary), while the DB is the
 canonical record for reports and crash recovery.
 
-A test might construct a TrackerState, feed it a Focus event for an Alacritty
-window with a zsh title and uid 1000, and then assert that the resulting domain
-events include FocusChanged. It then queries the database and asserts that
-exactly one event row exists for Alacritty with event type Focus.
+A test might build an EnforcerActor backed by MockPlatform and a VirtualClock,
+feed it a Focus event for an Alacritty window with a zsh title and uid 1000,
+and then assert that the resulting signals include UsageUpdated. It then
+queries the store and asserts that exactly one event row exists for Alacritty
+with event type Focus.
+
+There is no separate tracker/scheduler state type: `policy/core/scheduler.rs`
+and `policy/core/tracker.rs` are emptied stubs, evaluation is stateless
+(`evaluate()` in `evaluator.rs` takes usage as an input argument), and focus
+tracking lives in the EnforcerActor.
 
 Assert both the decision path (events) and the persistence path (DB rows); a
 test that only checks events can pass while the DB write silently fails (e.g., a
@@ -51,8 +57,8 @@ interact naturally. Only mock at system boundaries:
 | Mock-worthy                              | Not worth mocking             |
 | ---------------------------------------- | ----------------------------- |
 | Platform (via MockPlatform)              | AppClass, Duration, Policy    |
-| SQLite connection (in-memory via diesel) | PolicyVerdict, WindowTitle    |
-| System clock (for time-dependent tests)  | SessionSummary, TrackingState |
+| Store connection (turso-backed test pool) | PolicyVerdict, WindowTitle   |
+| System clock (for time-dependent tests)  | SessionSummary, evaluator state |
 | Compositor socket (internal Linux tests) | Classification rules          |
 
 ### MockPlatform Pattern

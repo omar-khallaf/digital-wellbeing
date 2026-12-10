@@ -2,29 +2,30 @@
 
 ## Stack
 
-The persistence layer uses diesel with the diesel-async SQLite backend, running
-in WAL mode so that read queries from the dashboard and write operations from
-feature actors can proceed concurrently. WAL mode is enabled at connection open
-with the SQLite PRAGMAs journal_mode=WAL and synchronous=NORMAL.
+The persistence layer uses turso (SQLite-compatible; the daemon's `turso`
+dependency in `crates/daemon/Cargo.toml`), running in WAL mode so that read
+queries from the dashboard and write operations from feature actors can proceed
+concurrently. WAL mode is enabled by the turso builder's multiprocess-WAL flag
+at database open.
 
-A connection pool backed by AsyncSqliteConnection hands out connections to
-feature data modules; the pool is constructed once at startup and shared for the
-process lifetime.
+A connection pool (`DbPool`, backed by turso's `Database`) hands out fresh
+connections to feature data modules; the pool is constructed once at startup
+and shared for the process lifetime.
 
 ---
 
 ## Store Module (`store/`)
 
 The `store/` module owns the connection lifecycle, migration runner, and pool
-type. Dependency flow is: `store/` depends on diesel, diesel-async, and the
-migration files, while feature `data/` modules depend only on `store/` for the
-pool type — never on diesel directly.
+type. Dependency flow is: `store/` depends on turso and the migration files,
+while feature `data/` modules depend only on `store/` for the pool type —
+never on turso directly.
 
 ### Connection Lifecycle
 
-At startup the builder opens a SQLite connection in WAL mode, runs any pending
-migrations against that connection, and then wraps the live connection in a
-pool. Feature actors call `pool.get()` to write events and read policy state.
+At startup the builder opens a turso database in WAL mode, runs any pending
+migrations against a connection from it, and then wraps the database in a
+pool. Feature actors call `pool.client()` to write events and read policy state.
 The gpui dashboard also reads through the same pool to render usage aggregates
 and event history.
 
@@ -35,14 +36,15 @@ WAL.
 
 ### Migration Runner
 
-Migrations live in `store/migrations.rs` and use diesel's embedded migrations
-with SQL files under `migrations/`. At startup the builder runs all pending
+Migrations live in `store/migrations.rs`: a raw SQL runner that embeds the SQL
+files under `migrations/` at compile time and tracks applied migrations in a
+`__schema_migrations` table. At startup the builder runs all pending
 migrations against the new connection before handing out a pool. The project
-follows a forward-only, additive migration policy managed by the diesel CLI:
-every migration only adds new tables, columns, or indexes. No down migrations
-are written. Rollback is achieved by deploying the previous binary. Failed
-migrations cause the process to exit; on restart diesel re-runs the failed
-migration because SQLite DDL is transactional for most DDL statements.
+follows a forward-only, additive migration policy: every migration only adds
+new tables, columns, or indexes. No down migrations are written. Rollback is
+achieved by deploying the previous binary. Failed migrations cause the process
+to exit; on restart the runner re-runs the failed migration because each
+migration runs in a transaction.
 
 ---
 

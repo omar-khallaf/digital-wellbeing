@@ -139,7 +139,7 @@ Two independent enforcement paths run in parallel:
 | App-level    | Compositor plugin   | C++ OpenGL (Hyprland)     | `app_class` (whole window) |
 | Domain-level | Browser extension   | HTML/CSS/JS (tab content) | `domain` (per tab)         |
 
-### G1 — D-Bus Interface Revamp (Breaking Change)
+### G1 — D-Bus Interface Revamp (Breaking Change) · `Done`
 
 Interface `org.wellbeing.v1.Controller` is updated:
 
@@ -227,26 +227,26 @@ message payload. Existing `user_id` / `uid` parameters are removed.**
 
 ### G2 — Domain Policy Evaluation & Domain Usage Tracking
 
-- [ ] **DomainPattern suffix matching (reversed-prefix index):** Match semantics
+- [x] **DomainPattern suffix matching (reversed-prefix index):** Match semantics
       — `youtube.com` matches `youtube.com` (exact) and `www.youtube.com`
       (suffix) but not `xyoutube.com`. Implemented via the reversed-prefix
       trick: store `reverse(domain)` + `LIKE domain_pattern_rev || '.%'` for
       indexed queries. No regex support.
-- [ ] **`daily_usage_by_domain` table:** Track per-domain active minutes per
+- [x] **`daily_usage_by_domain` table:** Track per-domain active minutes per
       day, keyed by `(date, user_id, domain)`. Updated on the per-minute tick.
-- [ ] **Domain usage accumulation:** In the per-minute tick, parallel to app
+- [x] **Domain usage accumulation:** In the per-minute tick, parallel to app
       usage accumulation, record active time for the currently focused domain.
-- [ ] **`BlockedDomains` state:** New daemon state type mirroring `BlockedApps`.
+- [x] **`BlockedDomains` state:** New daemon state type mirroring `BlockedApps`.
       Tracks `{domain, policy_id, blocked_since, reason}`.
-- [ ] **Domain policy evaluation:** Remove the
+- [x] **Domain policy evaluation:** Remove the
       `PolicyTarget::Domain(_) => false` stub in the evaluator. Implement full
       domain matching: for each domain event, query policies with
       `target_type = Domain`, match against `DomainPattern`, evaluate via the
       existing `evaluate()` function, update `BlockedDomains`, emit
       `DomainBlocked` signal.
-- [ ] **Per-minute tick for domains:** Re-evaluate the focused domain (catches
+- [x] **Per-minute tick for domains:** Re-evaluate the focused domain (catches
       TimeLimit expiry during continuous browsing).
-- [ ] **Cross-layer interaction:** App-level blocks (compositor) and
+- [x] **Cross-layer interaction:** App-level blocks (compositor) and
       domain-level blocks (extension) are independent. A domain policy
       evaluation never affects app-level state; an app block on the browser does
       not impact domain tracking within it.
@@ -319,16 +319,16 @@ and let the daemon subscribe.
 
 ### G5 — Policy & GUI Integration
 
-- [ ] **Domain policy CRUD:** Already supported in Phase F (Target selector →
+- [x] **Domain policy CRUD:** Already supported in Phase F (Target selector →
       Domain, `PolicyData.domain_pattern`). No GUI changes needed for creation.
       The policy list already renders `PolicyTarget::Domain`.
-- [ ] **Dashboard blocked domains card:** New card showing currently blocked
+- [x] **Dashboard blocked domains card:** New card showing currently blocked
       domains (parallel to the blocked apps card). Reads `GetBlockedDomains()`.
-- [ ] **Reports domain usage:** Per-domain usage breakdown (parallel to per-app
+- [x] **Reports domain usage:** Per-domain usage breakdown (parallel to per-app
       usage). Reads from `daily_usage_by_domain`.
-- [ ] **Bridge connection status:** Dashboard shows a status indicator when the
+- [x] **Bridge connection status:** Dashboard shows a status indicator when the
       bridge is disconnected (extension not enforcing domain blocks).
-- [ ] **Domain pattern input validation:** GUI validates `DomainPattern` on
+- [x] **Domain pattern input validation:** GUI validates `DomainPattern` on
       input (no regex, plain domain/suffix format only).
 
 ---
@@ -461,9 +461,10 @@ The following features from comparable tools are explicitly excluded:
 
 1. **Phase F** — Policy engine redesign (foundation for everything else). DONE.
 2. **Phase G1** — D-Bus interface revamp (prerequisite: all downstream phases
-   depend on the new method-based, uid-free interface).
-3. **Phase G2–G5** — Domain policy evaluation, bridge, extension, GUI
-   integration (can proceed sequentially within G).
+   depend on the new method-based, uid-free interface). DONE.
+3. **Phase G2–G5** — Domain policy evaluation (G2) and GUI integration (G5)
+   DONE; bridge binary (G3) and extension (G4) remain (next unfinished: G3
+   bridge binary).
 4. **Phase H** — Allow-only mode (small GUI addition on top of Phase F).
 5. **Phase I** — DND integration (depends on H's `Block(Any)` detection).
 6. **Phase J** — Preset blocklists + domain categorization (domain data, feeds
