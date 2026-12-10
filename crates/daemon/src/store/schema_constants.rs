@@ -109,7 +109,6 @@ pub mod app_categories {
     pub const DISPLAY_NAME: &str = "display_name";
     pub const ICON_PATH: &str = "icon_path";
     pub const IGNORE: &str = "ignore";
-    pub const UPDATED_AT: &str = "updated_at";
 }
 
 // ── __schema_migrations ─────────────────────────────────────────────

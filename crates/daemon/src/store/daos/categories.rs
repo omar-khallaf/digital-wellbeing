@@ -247,7 +247,6 @@ impl CategoryDao {
         app_class: String,
         category: Category,
         caller: u32,
-        now_str: &str,
     ) -> anyhow::Result<()> {
         let uid = caller as i32;
         let cat_val: Option<i32> = Some(category as i32);
@@ -275,50 +274,106 @@ impl CategoryDao {
             Err(e) => return Err(anyhow::anyhow!("query failed: {}", e)),
         };
 
-        // Try to update existing row
-        let update_sql = format!(
-            "UPDATE {} SET {} = ?1, {} = ?2 WHERE {} = ?3 AND {} = ?4",
+        // The schema has no `updated_at` column; upsert via the PK
+        // conflict, updating only `category` on conflict.
+        let upsert_sql = format!(
+            "INSERT INTO {} ({}, {}, {}, {}, {}, {}) VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+             ON CONFLICT({}, {}) DO UPDATE SET {} = excluded.{}",
             app_categories::TABLE,
-            app_categories::CATEGORY,
-            app_categories::UPDATED_AT,
             app_categories::APP_ID,
             app_categories::USER_ID,
+            app_categories::CATEGORY,
+            app_categories::DISPLAY_NAME,
+            app_categories::ICON_PATH,
+            app_categories::IGNORE,
+            app_categories::APP_ID,
+            app_categories::USER_ID,
+            app_categories::CATEGORY,
+            app_categories::CATEGORY,
         );
 
-        let rows_affected = conn
-            .execute(&update_sql, (cat_val, now_str, app_id, uid))
-            .await?;
-
-        if rows_affected == 0 {
-            // Insert new row
-            let insert_sql = format!(
-                "INSERT INTO {} ({}, {}, {}, {}, {}, {}, {}) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                app_categories::TABLE,
-                app_categories::APP_ID,
-                app_categories::USER_ID,
-                app_categories::CATEGORY,
-                app_categories::DISPLAY_NAME,
-                app_categories::ICON_PATH,
-                app_categories::IGNORE,
-                app_categories::UPDATED_AT,
-            );
-
-            conn.execute(
-                &insert_sql,
-                (
-                    app_id,
-                    uid,
-                    cat_val,
-                    None::<String>,
-                    None::<String>,
-                    false,
-                    now_str,
-                ),
-            )
-            .await?;
-        }
+        conn.execute(
+            &upsert_sql,
+            (app_id, uid, cat_val, None::<String>, None::<String>, false),
+        )
+        .await?;
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::store::{DbPool, StoreBuilder};
+
+    async fn setup_conn() -> (TempDir, DbPool, DbConn) {
+        let tmp = TempDir::new().expect("temp dir");
+        let pool = StoreBuilder::new(tmp.path().join("test.db"))
+            .build()
+            .await
+            .expect("build store");
+        let conn = pool.client().await.expect("client");
+        (tmp, pool, conn)
+    }
+
+    async fn category_and_count(conn: &DbConn, uid: u32) -> (Option<i32>, i64) {
+        let mut result = conn
+            .query(
+                "SELECT category, COUNT(*) OVER () FROM app_categories \
+                 JOIN apps ON apps.id = app_categories.app_id \
+                 WHERE apps.app_class = 'firefox' AND app_categories.user_id = ?1 \
+                 ORDER BY app_categories.user_id LIMIT 1",
+                (uid as i32,),
+            )
+            .await
+            .expect("query app_categories");
+        match result.next().await.expect("next row") {
+            Some(row) => (row.get(0).expect("category"), row.get(1).expect("count")),
+            None => (None, 0),
+        }
+    }
+
+    /// Given a seeded app, when its category is upserted for a user,
+    /// then a row exists; a second upsert updates it in place, and a
+    /// different user gets a separate row.
+    #[tokio::test]
+    async fn upsert_app_category_inserts_updates_and_isolates_per_user() {
+        let (_tmp, _pool, conn) = setup_conn().await;
+
+        CategoryDao::upsert_app_category(
+            &conn,
+            "firefox".to_string(),
+            Category::Entertainment,
+            1000,
+        )
+        .await
+        .expect("insert upsert");
+        assert_eq!(
+            category_and_count(&conn, 1000).await,
+            (Some(Category::Entertainment as i32), 1)
+        );
+
+        CategoryDao::upsert_app_category(&conn, "firefox".to_string(), Category::Social, 1000)
+            .await
+            .expect("update upsert");
+        assert_eq!(
+            category_and_count(&conn, 1000).await,
+            (Some(Category::Social as i32), 1)
+        );
+
+        CategoryDao::upsert_app_category(&conn, "firefox".to_string(), Category::Development, 2000)
+            .await
+            .expect("second-user upsert");
+        assert_eq!(
+            category_and_count(&conn, 2000).await,
+            (Some(Category::Development as i32), 1)
+        );
+        assert_eq!(
+            category_and_count(&conn, 1000).await,
+            (Some(Category::Social as i32), 1)
+        );
     }
 }

@@ -170,7 +170,6 @@ async fn main() -> Result<()> {
         reports_repo,
         registry: platform.registry(),
         event_tx: platform.event_tx(),
-        clock: Box::new(SystemClock),
         blocked_apps,
         blocked_domains,
         tokio_handle: tokio::runtime::Handle::current(),

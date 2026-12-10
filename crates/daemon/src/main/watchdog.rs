@@ -10,7 +10,6 @@ use futures::StreamExt;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
-use wellbeing_core::SystemClock;
 use wellbeing_core::dbus_constants::{DAEMON_BUS_NAME, DAEMON_OBJECT_PATH};
 use wellbeing_daemon::{
     blocking::InternalEvent, bus_resolution::BusMode, dbus::DaemonInterface,
@@ -203,7 +202,6 @@ async fn attempt_recovery(
             reports_repo: wellbeing_daemon::reports::data::ReportsRepo::new(recovery_pool.clone()),
             registry: recovery_registry.clone(),
             event_tx: recovery_event_tx.clone(),
-            clock: Box::new(SystemClock),
             blocked_apps: recovery_blocked_apps.clone(),
             blocked_domains: recovery_blocked_domains.clone(),
             tokio_handle: tokio::runtime::Handle::current(),

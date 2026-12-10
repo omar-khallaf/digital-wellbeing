@@ -554,9 +554,8 @@ impl DaemonInterface {
         // Validate app_class at the boundary — reject empty.
         let app_class = AppClass::new(&app_class)
             .map_err(|_| fdo::Error::InvalidArgs("invalid app_class (empty)".into()))?;
-        let now = self.clock.now().format("%Y-%m-%d %H:%M:%S").to_string();
         self.categorization_repo
-            .set_app_category(&app_class, category, caller, &now)
+            .set_app_category(&app_class, category, caller)
             .await
             .map_err(|e| query_handlers::map_err(e, "update failed"))?;
         let _ = signals::policy_changed(conn, caller).await;

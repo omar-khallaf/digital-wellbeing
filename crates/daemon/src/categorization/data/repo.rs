@@ -36,10 +36,8 @@ impl CategorizationRepo {
         app_class: &AppClass,
         category: Category,
         caller: Uid,
-        now_str: &str,
     ) -> anyhow::Result<()> {
         let conn = self.pool.client().await?;
-        CategoryDao::upsert_app_category(&conn, app_class.to_string(), category, caller.0, now_str)
-            .await
+        CategoryDao::upsert_app_category(&conn, app_class.to_string(), category, caller.0).await
     }
 }

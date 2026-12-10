@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use tokio::sync::{RwLock, mpsc};
-use wellbeing_core::{Clock, PluginInstanceId, Uid};
+use wellbeing_core::{PluginInstanceId, Uid};
 
 use futures::StreamExt;
 
@@ -27,7 +27,6 @@ use super::domain::{BlockedAppsMap, BlockedDomainsMap};
 ///     reports_repo,
 ///     registry,
 ///     event_tx: platform.event_tx(),
-///     clock: Box::new(SystemClock),
 ///     blocked_apps,
 ///     blocked_domains,
 ///     tokio_handle: tokio::runtime::Handle::current(),
@@ -40,7 +39,6 @@ pub struct DaemonInterfaceConfig {
     pub reports_repo: ReportsRepo,
     pub registry: Arc<RwLock<PluginRegistry>>,
     pub event_tx: mpsc::Sender<PlatformEvent>,
-    pub clock: Box<dyn Clock>,
     pub blocked_apps: BlockedAppsMap,
     pub blocked_domains: BlockedDomainsMap,
     pub tokio_handle: tokio::runtime::Handle,
@@ -144,7 +142,6 @@ pub struct DaemonInterface {
     pub(crate) registry: Arc<RwLock<PluginRegistry>>,
     pub(crate) bridge_registry: Arc<RwLock<BridgeRegistry>>,
     pub(crate) event_tx: mpsc::Sender<PlatformEvent>,
-    pub(crate) clock: Box<dyn Clock>,
     pub(crate) blocked_apps: BlockedAppsMap,
     pub(crate) blocked_domains: BlockedDomainsMap,
     pub(crate) policy_tx: mpsc::Sender<InternalEvent>,
@@ -163,7 +160,6 @@ impl DaemonInterface {
             reports_repo,
             registry,
             event_tx,
-            clock,
             blocked_apps,
             blocked_domains,
             tokio_handle,
@@ -176,7 +172,6 @@ impl DaemonInterface {
             registry,
             bridge_registry: Arc::new(RwLock::new(BridgeRegistry::new())),
             event_tx,
-            clock,
             blocked_apps,
             blocked_domains,
             policy_tx,

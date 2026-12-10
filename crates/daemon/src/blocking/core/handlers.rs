@@ -136,7 +136,7 @@ impl<P: crate::platform::Platform, C: wellbeing_core::Clock> EnforcerActor<P, C>
 mod tests {
     use chrono::Duration;
     use wellbeing_core::{
-        AppClass, BlockReason, Clock, DomainPattern, Effect, PolicyInput, TargetType, Uid,
+        AppClass, BlockReason, Category, Clock, DomainPattern, Effect, PolicyInput, TargetType, Uid,
     };
 
     use super::super::InternalEvent;
@@ -144,6 +144,7 @@ mod tests {
     use crate::platform::PlatformEvent;
     use crate::signal::DaemonSignal;
     use crate::store::DbPool;
+    use crate::store::daos::categories::CategoryDao;
 
     type TestActor = crate::blocking::EnforcerActor<MockPlatform, wellbeing_core::VirtualClock>;
 
@@ -656,7 +657,7 @@ mod tests {
         let (_tmp, pool, mut actor, mut rx, _blocked) =
             crate::blocking::test_support::setup().await;
         let app = AppClass::new("firefox").unwrap();
-        let app_id = actor
+        actor
             .blocking_repo
             .ensure_app(&app)
             .await
@@ -671,15 +672,12 @@ mod tests {
             .await
             .expect("create category policy");
         {
-            // Direct insert: CategoryDao::upsert_app_category is
-            // currently broken against the schema (its updated_at
-            // column does not exist) — pre-existing, flagged in the
-            // builder report, not fixed here.
             let conn = pool.client().await.expect("client");
-            conn.execute(
-                "INSERT INTO app_categories (app_id, user_id, category, display_name) \
-                 VALUES (?1, 1000, 2, NULL)",
-                (app_id,),
+            CategoryDao::upsert_app_category(
+                &conn,
+                "firefox".to_string(),
+                Category::Entertainment,
+                1000,
             )
             .await
             .expect("assign category");
