@@ -7,11 +7,7 @@ use gpui_component::list::ListState;
 use gpui_component::v_flex;
 
 use crate::app::App;
-use crate::components::{
-    CategoriesSection, DashAppsDelegate, DashTitlesDelegate, PolListDelegate, PolicyHeader,
-    PolicyListCard,
-};
-use crate::dashboard;
+use crate::components::{CategoriesSection, PolListDelegate, PolicyHeader, PolicyListCard};
 use crate::policies;
 use crate::reports;
 use crate::theme;
@@ -33,40 +29,6 @@ impl RenderOnce for LoadingState {
                     .child("Loading..."),
             )
             .into_any_element()
-    }
-}
-
-pub struct DashboardContent {
-    pub vm: Option<Arc<dashboard::DashboardViewModel>>,
-    pub apps_list: Option<Entity<ListState<DashAppsDelegate>>>,
-    pub titles_list: Option<Entity<ListState<DashTitlesDelegate>>>,
-    pub pie_app_view: Option<Entity<crate::chart::PieChartView>>,
-    pub pie_category_view: Option<Entity<crate::chart::PieChartView>>,
-}
-
-impl RenderOnce for DashboardContent {
-    fn render(self, window: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
-        match (
-            &self.vm,
-            &self.apps_list,
-            &self.titles_list,
-            &self.pie_app_view,
-            &self.pie_category_view,
-        ) {
-            (Some(vm), Some(apps), Some(titles), Some(pie_app), Some(pie_category)) => {
-                dashboard::render_dashboard_view(
-                    window,
-                    cx,
-                    vm,
-                    apps,
-                    titles,
-                    pie_app,
-                    pie_category,
-                )
-                .into_any_element()
-            }
-            _ => RenderOnce::render(LoadingState, window, cx).into_any_element(),
-        }
     }
 }
 

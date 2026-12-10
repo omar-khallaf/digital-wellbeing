@@ -8,7 +8,7 @@ use crate::appshell::domain::Tab;
 use crate::reports;
 use crate::theme::sp;
 
-use super::content::{DashboardContent, PoliciesContent, ReportsContent};
+use super::content::{PoliciesContent, ReportsContent};
 
 impl App {
     pub(crate) fn content_area(
@@ -74,18 +74,7 @@ impl App {
             .child(gpui_component::plot::PlotAppearScope::new(
                 "chart-appear-scope",
                 match active_tab {
-                    Tab::Dashboard => RenderOnce::render(
-                        DashboardContent {
-                            vm: self.dashboard_vm.clone(),
-                            apps_list: self.dash_apps_list.clone(),
-                            titles_list: self.dash_titles_list.clone(),
-                            pie_app_view: self.pie_app_view.clone(),
-                            pie_category_view: self.pie_category_view.clone(),
-                        },
-                        window,
-                        cx,
-                    )
-                    .into_any_element(),
+                    Tab::Dashboard => self.dashboard.clone().into_any_element(),
                     Tab::Policies => {
                         let entity = cx.entity();
                         let vm = self.policies_vm.clone();

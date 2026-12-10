@@ -26,10 +26,10 @@ use tracing::info;
 use wellbeing_core::DateRange;
 
 use wellbeing_gui::app::{App, AppState, RenderMode, Tab, arc_payload_changed};
-use wellbeing_gui::dashboard::DashboardViewModel;
 use wellbeing_gui::dashboard::data::{
     DashboardRepo, FlowState as DashFlowState, spawn_dashboard_flow,
 };
+use wellbeing_gui::dashboard::{DashboardScreen, DashboardViewModel};
 use wellbeing_gui::dbus;
 use wellbeing_gui::dbus::BusManager;
 use wellbeing_gui::dbus::DaemonPresenceEvent;
@@ -182,8 +182,13 @@ async fn main() {
             };
 
             app.open_window(window_options, move |window, cx| {
-                let app_view = cx.new(|_cx| {
-                    let mut a = App::new(state.clone());
+                // Dashboard screen entity: owns its VM receiver (spawned
+                // in its constructor, task stored — drop = cancel), its
+                // lists, and its pie charts. The shell embeds it below.
+                let dashboard_view = cx.new(|cx| DashboardScreen::new(dash_vm_rx, window, cx));
+
+                let app_view = cx.new(|cx| {
+                    let mut a = App::new(state.clone(), dashboard_view, cx);
                     a.set_policies_repo(policies_repo);
                     a.set_reports_refresh_tx(reports_refresh_tx);
                     a.set_pol_refresh_tx(pol_refresh_tx.clone());
@@ -191,9 +196,9 @@ async fn main() {
                     a
                 });
 
-                // ── 3 independent per-screen ViewModel receivers ──────────────
-                // Each watches its own watch::channel and applies the latest VM
-                // directly to the App entity.  No merge task, no bundling.
+                // ── Remaining per-screen ViewModel receivers ──────────────
+                // Policies/reports each watch their own watch::channel and
+                // apply the latest VM directly to the App entity.
                 // .detach() means the tasks self-clean when the window closes.
 
                 // Per-screen receivers: payloads are `Arc<VM>`, so the
@@ -201,25 +206,6 @@ async fn main() {
                 // of a deep VM equality walk + clone, and only the
                 // changed screen's lists sync. `borrow_and_update().clone()`
                 // on `Option<Arc<VM>>` is a refcount bump.
-
-                // Dashboard receiver.
-                let entity = app_view.clone();
-                let mut rx = dash_vm_rx.clone();
-                let mut prev_vm: Option<Arc<DashboardViewModel>> = None;
-                cx.spawn(async move |cx| {
-                    while tokio::task::unconstrained(rx.changed()).await.is_ok() {
-                        let vm = rx.borrow_and_update().clone();
-                        if arc_payload_changed(&prev_vm, &vm) {
-                            prev_vm = vm.clone();
-                            entity.update(cx, |app, cx| {
-                                app.set_dashboard_vm(vm);
-                                app.sync_dashboard(cx);
-                                cx.notify();
-                            });
-                        }
-                    }
-                })
-                .detach();
 
                 // Policies receiver.
                 let entity = app_view.clone();

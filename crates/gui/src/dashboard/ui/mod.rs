@@ -3,9 +3,11 @@
 
 mod charts;
 mod panels;
+mod screen;
 
 pub use self::charts::*;
 pub use self::panels::*;
+pub use self::screen::DashboardScreen;
 
 use std::sync::Arc;
 
@@ -26,7 +28,8 @@ use crate::theme;
 use super::domain::DashboardViewModel;
 use super::viewmodel::compute_kpis;
 
-/// Rendered dashboard view — owns all data needed for rendering.
+/// Rendered dashboard view — stateless props for one render pass,
+/// constructed by `DashboardScreen` (the owning entity) per render.
 pub struct DashboardView {
     pub vm: Arc<DashboardViewModel>,
     pub apps_list: Entity<ListState<DashAppsDelegate>>,
@@ -235,29 +238,4 @@ impl RenderOnce for DashboardView {
                 )
             })
     }
-}
-
-/// Render the complete dashboard view from a ViewModel.
-/// The `apps_list` / `titles_list` are gpui-component `List` states
-/// (virtualised, culled), owned by the parent `App` entity.
-pub fn render_dashboard_view(
-    window: &mut Window,
-    cx: &mut App,
-    vm: &Arc<DashboardViewModel>,
-    apps_list: &Entity<ListState<DashAppsDelegate>>,
-    titles_list: &Entity<ListState<DashTitlesDelegate>>,
-    pie_app_view: &Entity<PieChartView>,
-    pie_category_view: &Entity<PieChartView>,
-) -> impl IntoElement {
-    RenderOnce::render(
-        DashboardView {
-            vm: vm.clone(),
-            apps_list: apps_list.clone(),
-            titles_list: titles_list.clone(),
-            pie_app_view: pie_app_view.clone(),
-            pie_category_view: pie_category_view.clone(),
-        },
-        window,
-        cx,
-    )
 }

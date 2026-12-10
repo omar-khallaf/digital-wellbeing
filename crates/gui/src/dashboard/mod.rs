@@ -1,7 +1,8 @@
 //! Dashboard screen — daily usage overview with charts and app list.
 //!
 //! Data flow: Repository → `build_dashboard_viewmodel()` → `DashboardViewModel`
-//! → `render_dashboard_view()` (gpui element tree).
+//! → `DashboardScreen` entity (`ui/screen.rs`, owns VM + lists + charts +
+//! watch receiver) → `DashboardView` render pass.
 
 pub mod data;
 mod domain;

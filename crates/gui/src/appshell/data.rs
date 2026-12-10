@@ -15,11 +15,8 @@ use gpui_component::list::ListState;
 use wellbeing_core::AppClass;
 
 use super::domain::{AppState, Tab};
-use crate::chart::{DailyBarChartView, PieChartView};
-use crate::components::{
-    DashAppsDelegate, DashTitlesDelegate, PolListDelegate, RepAppsDelegate, RepDomainsDelegate,
-    RepTitlesDelegate,
-};
+use crate::chart::DailyBarChartView;
+use crate::components::{PolListDelegate, RepAppsDelegate, RepDomainsDelegate, RepTitlesDelegate};
 use crate::dashboard;
 use crate::policies;
 use crate::reports;
@@ -28,7 +25,14 @@ use crate::reports;
 pub struct App {
     pub(crate) active_tab: Tab,
     pub(crate) state: Arc<AppState>,
-    pub(crate) dashboard_vm: Option<Arc<dashboard::DashboardViewModel>>,
+    /// Dashboard screen entity (owns its VM, lists, charts, receiver).
+    /// Shell embeds it as a child element; never updates it from render.
+    pub(crate) dashboard: Entity<dashboard::DashboardScreen>,
+    /// Shell copy of the dashboard bridge flag, kept fresh by observing
+    /// the dashboard entity (sidebar footer only — repaint scoped to
+    /// the shell, and only when the flag actually flips).
+    pub(crate) bridge_connected: bool,
+    _dashboard_sub: gpui::Subscription,
     pub(crate) policies_vm: Option<Arc<policies::PoliciesViewModel>>,
     pub(crate) reports_vm: Option<Arc<reports::ReportsViewModel>>,
     /// Live editing state for the policy editor (target + form).
@@ -72,16 +76,7 @@ pub struct App {
 
     // ── gpui-component `List` state entities ────────────────────────────
     // Lazily initialised during the first `render()` pass, then reused.
-
-    // Dashboard
-    /// Chart entities owning the kit plots: hover notify from a plot
-    /// targets the painting view, so these scope chart repaints to the
-    /// chart subtree. State pushed from the per-screen sync fns.
-    pub(crate) pie_app_view: Option<Entity<PieChartView>>,
-    pub(crate) pie_category_view: Option<Entity<PieChartView>>,
     pub(crate) daily_bar_view: Option<Entity<DailyBarChartView<crate::reports::DailyBar>>>,
-    pub(crate) dash_apps_list: Option<Entity<ListState<DashAppsDelegate>>>,
-    pub(crate) dash_titles_list: Option<Entity<ListState<DashTitlesDelegate>>>,
 
     // Reports
     pub(crate) rep_apps_list: Option<Entity<ListState<RepAppsDelegate>>>,
@@ -93,11 +88,33 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(state: Arc<AppState>) -> Self {
+    pub fn new(
+        state: Arc<AppState>,
+        dashboard: Entity<dashboard::DashboardScreen>,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
+        // Keep the shell's bridge flag fresh without taking dashboard
+        // traffic: observe the screen entity, notify the shell only
+        // when the flag flips.
+        let _dashboard_sub = cx.observe(
+            &dashboard,
+            |this: &mut App,
+             dash: Entity<dashboard::DashboardScreen>,
+             cx: &mut Context<'_, App>| {
+                let connected = dash.read(cx).bridge_connected();
+                if connected != this.bridge_connected {
+                    this.bridge_connected = connected;
+                    cx.notify();
+                }
+            },
+        );
+        let bridge_connected = dashboard.read(cx).bridge_connected();
         Self {
             active_tab: Tab::Dashboard,
             state,
-            dashboard_vm: None,
+            dashboard,
+            bridge_connected,
+            _dashboard_sub,
             policies_vm: None,
             reports_vm: None,
             policy_edit: None,
@@ -125,11 +142,7 @@ impl App {
             pol_refresh_tx: None,
             dash_refresh_tx: None,
 
-            pie_app_view: None,
-            pie_category_view: None,
             daily_bar_view: None,
-            dash_apps_list: None,
-            dash_titles_list: None,
             rep_apps_list: None,
             rep_domains_list: None,
             rep_titles_list: None,
@@ -183,10 +196,6 @@ impl App {
         self.dash_refresh_tx = Some(tx);
     }
 
-    pub fn set_dashboard_vm(&mut self, vm: Option<Arc<crate::dashboard::DashboardViewModel>>) {
-        self.dashboard_vm = vm;
-    }
-
     pub fn set_policies_vm(&mut self, vm: Option<Arc<crate::policies::PoliciesViewModel>>) {
         self.policies_vm = vm;
     }
@@ -217,13 +226,15 @@ impl App {
         }
     }
 
-    /// Bridge status for the sidebar footer, from the latest dashboard VM
-    /// (refreshed by dashboard fetches; a bridge connecting on its own may
-    /// lag until the next dashboard refresh).
+    /// Bridge status for the sidebar footer, from the shell's observed
+    /// copy of the dashboard flag (refreshed by dashboard fetches; a
+    /// bridge connecting on its own may lag until the next dashboard
+    /// refresh).
     pub(crate) fn bridge_status_label(&self) -> (&'static str, bool) {
-        match self.dashboard_vm.as_ref().map(|vm| vm.bridge_connected) {
-            Some(true) => ("Bridge connected", true),
-            _ => ("Bridge not connected", false),
+        if self.bridge_connected {
+            ("Bridge connected", true)
+        } else {
+            ("Bridge not connected", false)
         }
     }
 
