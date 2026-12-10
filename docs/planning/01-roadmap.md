@@ -311,7 +311,7 @@ and let the daemon subscribe.
       `SubmitDomainEvent(Focus, active_tab_domain, tab_id)`
 - [ ] **Block enforcement:** Receives `DomainBlocked` notifications from the
       bridge. When a domain is blocked, replaces the tab content with a blocking
-      overlay (HTML/CSS block page with reason, time remaining for TimeLimit).
+      overlay (HTML/CSS block page with reason).
       When unblocked, reloads the original page or removes the overlay.
 - [ ] **Graceful degradation:** If the bridge is not running (no native
       messaging port), the extension operates in passive mode — no tracking, no
