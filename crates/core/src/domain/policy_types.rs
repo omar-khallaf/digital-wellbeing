@@ -165,5 +165,4 @@ pub struct PolicyInput {
     pub time_limit_minutes: i64,
     /// JSON-serialized `Vec<TimeWindow>`. Empty = always active.
     pub schedule_json: String,
-    pub user_id: Uid,
 }

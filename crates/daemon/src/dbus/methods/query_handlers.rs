@@ -16,13 +16,11 @@ pub(crate) fn map_err<E: std::fmt::Display>(e: E, msg: &'static str) -> zbus::fd
     zbus::fdo::Error::Failed("internal error".into())
 }
 
-pub(crate) fn blocked_entries_for(
-    blocks: &std::collections::HashMap<
-        wellbeing_core::Uid,
-        std::collections::HashMap<wellbeing_core::AppClass, wellbeing_core::BlockedAppEntry>,
-    >,
+/// Collect blocked entries for `scope` (`None` = every user, root-sees-all).
+fn blocked_values_for<K, V: Clone>(
+    blocks: &std::collections::HashMap<wellbeing_core::Uid, std::collections::HashMap<K, V>>,
     scope: Option<wellbeing_core::Uid>,
-) -> Vec<wellbeing_core::BlockedAppEntry> {
+) -> Vec<V> {
     match scope {
         None => blocks
             .values()
@@ -34,4 +32,27 @@ pub(crate) fn blocked_entries_for(
             .map(|per_user| per_user.values().cloned().collect())
             .unwrap_or_default(),
     }
+}
+
+pub(crate) fn blocked_domains_for(
+    blocks: &std::collections::HashMap<
+        wellbeing_core::Uid,
+        std::collections::HashMap<
+            wellbeing_core::DomainPattern,
+            wellbeing_core::BlockedDomainEntry,
+        >,
+    >,
+    scope: Option<wellbeing_core::Uid>,
+) -> Vec<wellbeing_core::BlockedDomainEntry> {
+    blocked_values_for(blocks, scope)
+}
+
+pub(crate) fn blocked_entries_for(
+    blocks: &std::collections::HashMap<
+        wellbeing_core::Uid,
+        std::collections::HashMap<wellbeing_core::AppClass, wellbeing_core::BlockedAppEntry>,
+    >,
+    scope: Option<wellbeing_core::Uid>,
+) -> Vec<wellbeing_core::BlockedAppEntry> {
+    blocked_values_for(blocks, scope)
 }

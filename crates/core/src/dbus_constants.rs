@@ -42,6 +42,39 @@ pub const GET_BLOCKED_APPS_FOR_USER_METHOD: &str = "GetBlockedAppsForUser";
 /// Registers the compositor bridge so the daemon can push block state.
 pub const REGISTER_BRIDGE_METHOD: &str = "RegisterBridge";
 
+/// Returns policies for the calling user.
+pub const LIST_POLICIES_METHOD: &str = "ListPolicies";
+
+/// Returns policies for a single user (root only).
+pub const LIST_POLICIES_FOR_USER_METHOD: &str = "ListPoliciesForUser";
+
+/// Creates a policy owned by the calling user.
+pub const CREATE_POLICY_METHOD: &str = "CreatePolicy";
+
+/// Creates a policy for a single user (root only).
+pub const CREATE_POLICY_FOR_USER_METHOD: &str = "CreatePolicyForUser";
+
+/// Updates a policy owned by the calling user (root bypasses ownership).
+pub const UPDATE_POLICY_METHOD: &str = "UpdatePolicy";
+
+/// Updates a user's policy (root only).
+pub const UPDATE_POLICY_FOR_USER_METHOD: &str = "UpdatePolicyForUser";
+
+/// Deletes a policy owned by the calling user (root bypasses ownership).
+pub const DELETE_POLICY_METHOD: &str = "DeletePolicy";
+
+/// Deletes a user's policy (root only).
+pub const DELETE_POLICY_FOR_USER_METHOD: &str = "DeletePolicyForUser";
+
+/// Registers the compositor plugin.
+pub const REGISTER_PLUGIN_METHOD: &str = "RegisterPlugin";
+
+/// Returns all blocked domains across users.
+pub const GET_BLOCKED_DOMAINS_METHOD: &str = "GetBlockedDomains";
+
+/// Returns blocked domains for a single user.
+pub const GET_BLOCKED_DOMAINS_FOR_USER_METHOD: &str = "GetBlockedDomainsForUser";
+
 // ── Signal names on the Manager interface ────────────────────────────────────
 
 /// Name of the unified `event` signal.
@@ -174,6 +207,20 @@ mod tests {
         assert_eq!(GET_BLOCKED_APPS_METHOD, "GetBlockedApps");
         assert_eq!(GET_BLOCKED_APPS_FOR_USER_METHOD, "GetBlockedAppsForUser");
         assert_eq!(REGISTER_BRIDGE_METHOD, "RegisterBridge");
+        assert_eq!(LIST_POLICIES_METHOD, "ListPolicies");
+        assert_eq!(LIST_POLICIES_FOR_USER_METHOD, "ListPoliciesForUser");
+        assert_eq!(CREATE_POLICY_METHOD, "CreatePolicy");
+        assert_eq!(CREATE_POLICY_FOR_USER_METHOD, "CreatePolicyForUser");
+        assert_eq!(UPDATE_POLICY_METHOD, "UpdatePolicy");
+        assert_eq!(UPDATE_POLICY_FOR_USER_METHOD, "UpdatePolicyForUser");
+        assert_eq!(DELETE_POLICY_METHOD, "DeletePolicy");
+        assert_eq!(DELETE_POLICY_FOR_USER_METHOD, "DeletePolicyForUser");
+        assert_eq!(REGISTER_PLUGIN_METHOD, "RegisterPlugin");
+        assert_eq!(GET_BLOCKED_DOMAINS_METHOD, "GetBlockedDomains");
+        assert_eq!(
+            GET_BLOCKED_DOMAINS_FOR_USER_METHOD,
+            "GetBlockedDomainsForUser"
+        );
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Policies domain types — pure data structures, no gpui dependency.
 
 use wellbeing_core::{
-    AppClass, Category, DomainPattern, Effect, PolicyData, PolicyInput, TargetType, TimeWindow, Uid,
+    AppClass, Category, DomainPattern, Effect, PolicyData, PolicyInput, TargetType, TimeWindow,
 };
 
 use super::data::PoliciesData;
@@ -75,11 +75,7 @@ impl Default for PolicyConfigForm {
     }
 }
 
-pub fn policy_input_from(
-    target: PolicyTarget,
-    form: &PolicyConfigForm,
-    user_id: u32,
-) -> PolicyInput {
+pub fn policy_input_from(target: PolicyTarget, form: &PolicyConfigForm) -> PolicyInput {
     let effect = match form.kind.as_str() {
         "Allow" => Effect::Allow,
         "TimeLimit" => Effect::TimeLimit,
@@ -135,6 +131,5 @@ pub fn policy_input_from(
         priority: form.priority,
         time_limit_minutes: form.time_limit_minutes,
         schedule_json: form.schedule_json.clone(),
-        user_id: Uid(user_id),
     }
 }

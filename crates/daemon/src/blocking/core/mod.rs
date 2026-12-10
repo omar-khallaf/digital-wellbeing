@@ -54,6 +54,14 @@ pub struct EnforcerActor<P: Platform, C: Clock> {
     pub(crate) policy_repo: PolicyRepo,
     pub(crate) blocked_apps:
         Arc<tokio::sync::RwLock<HashMap<Uid, HashMap<AppClass, BlockedAppEntry>>>>,
+    /// Blocked domains shared with the D-Bus handlers; written by domain
+    /// evaluation, which reads this handle.
+    #[expect(
+        dead_code,
+        reason = "populated and read by domain evaluation; surface-only until then"
+    )]
+    pub(crate) blocked_domains:
+        Arc<tokio::sync::RwLock<HashMap<Uid, HashMap<DomainPattern, BlockedDomainEntry>>>>,
     platform: Arc<P>,
     pub(crate) clock: C,
     signal_tx: mpsc::UnboundedSender<DaemonSignal>,
@@ -73,6 +81,9 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
         clock: C,
         signal_tx: mpsc::UnboundedSender<DaemonSignal>,
         blocked_apps: Arc<tokio::sync::RwLock<HashMap<Uid, HashMap<AppClass, BlockedAppEntry>>>>,
+        blocked_domains: Arc<
+            tokio::sync::RwLock<HashMap<Uid, HashMap<DomainPattern, BlockedDomainEntry>>>,
+        >,
     ) -> (Self, mpsc::Receiver<InternalEvent>) {
         let (internal_tx, internal_rx) = mpsc::channel::<InternalEvent>(32);
 
@@ -82,6 +93,7 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
                 blocking_repo: BlockingRepo::new(pool),
                 platform,
                 blocked_apps,
+                blocked_domains,
                 clock,
                 signal_tx,
                 event_buffer: EventBuffer::default(),

@@ -67,8 +67,7 @@ impl RenderOnce for SaveDeleteButtons {
                                         .unwrap_or_else(|_| "[]".into());
                                 }
                                 if let Some((target, form)) = this.policy_edit.clone() {
-                                    let uid = this.state.uid;
-                                    let input = policy_input_from(target, &form, uid);
+                                    let input = policy_input_from(target, &form);
                                     let edit_id = this.policy_edit_id;
                                     let task = cx2.spawn(async move |this2, cx3| {
                                         let res = match edit_id {

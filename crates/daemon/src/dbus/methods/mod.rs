@@ -10,13 +10,13 @@ mod policy_handlers;
 mod query_handlers;
 
 use wellbeing_core::{
-    AppCategoryRow, AppClass, AppUsageSummary, BlockedAppEntry, Category, CategoryUsageSummary,
-    DateTotal, DayEventRow, PluginInstanceId, PolicyData, PolicyInput, TitleUsageSummary, Uid,
+    AppCategoryRow, AppClass, AppUsageSummary, BlockedAppEntry, BlockedDomainEntry, Category,
+    CategoryUsageSummary, DateTotal, DayEventRow, PluginInstanceId, PolicyData, PolicyInput,
+    TitleUsageSummary, Uid,
 };
 use zbus::fdo;
 use zbus::interface;
 
-use crate::blocking::InternalEvent;
 use crate::platform::linux::ManagerProxy;
 
 use super::controller::DaemonInterface;
@@ -31,11 +31,7 @@ impl DaemonInterface {
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> zbus::fdo::Result<Vec<PolicyData>> {
         let caller = authenticate(conn, header).await?;
-        self.policy_repo
-            .list(caller.0 == 0, caller.0 as i32)
-            .await
-            .map(|policies| policies.into_iter().map(PolicyData::from).collect())
-            .map_err(|e| query_handlers::map_err(e, "list policies failed"))
+        self.list_for_owner(caller).await
     }
 
     async fn list_policies_for_user(
@@ -46,11 +42,7 @@ impl DaemonInterface {
     ) -> zbus::fdo::Result<Vec<PolicyData>> {
         let caller = authenticate(conn, header).await?;
         require_root(caller)?;
-        self.policy_repo
-            .list(true, uid as i32)
-            .await
-            .map(|policies| policies.into_iter().map(PolicyData::from).collect())
-            .map_err(|e| query_handlers::map_err(e, "list policies failed"))
+        self.list_for_owner(Uid(uid)).await
     }
 
     async fn create_policy(
@@ -60,20 +52,19 @@ impl DaemonInterface {
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<wellbeing_core::PolicyId> {
         let caller = authenticate(conn, header).await?;
-        if caller.0 != 0 && input.user_id != caller {
-            return Err(fdo::Error::AccessDenied("access denied".into()));
-        }
-        let id = self
-            .policy_repo
-            .create(input, caller.0)
-            .await
-            .map_err(|e| query_handlers::map_err(e, "insert failed"))?;
-        let _ = signals::policy_changed(conn, caller).await;
-        let _ = self
-            .policy_tx
-            .send(InternalEvent::PolicyChanged { owner_id: caller })
-            .await;
-        Ok(wellbeing_core::PolicyId(id))
+        self.create_for_owner(conn, caller, caller, input).await
+    }
+
+    async fn create_policy_for_user(
+        &self,
+        input: PolicyInput,
+        uid: u32,
+        #[zbus(connection)] conn: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> fdo::Result<wellbeing_core::PolicyId> {
+        let caller = authenticate(conn, header).await?;
+        require_root(caller)?;
+        self.create_for_owner(conn, Uid(uid), caller, input).await
     }
 
     async fn update_policy(
@@ -84,26 +75,29 @@ impl DaemonInterface {
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<()> {
         let caller = authenticate(conn, header).await?;
-        let policy_id = id.0 as i32;
         let owner_id =
-            policy_handlers::verify_policy_owner(&self.policy_repo, policy_id, caller).await?;
-        let updated = self
-            .policy_repo
-            .update(id, input)
+            policy_handlers::verify_policy_owner(&self.policy_repo, id.0 as i32, caller).await?;
+        self.update_for_owner(conn, Uid(owner_id as u32), id, input)
             .await
-            .map_err(|e| query_handlers::map_err(e, "update failed"))?;
-        if !updated {
-            return Err(fdo::Error::Failed("policy not found".into()));
-        }
-        let owner_uid = Uid(owner_id as u32);
-        let _ = signals::policy_changed(conn, owner_uid).await;
-        let _ = self
-            .policy_tx
-            .send(InternalEvent::PolicyChanged {
-                owner_id: owner_uid,
-            })
-            .await;
-        Ok(())
+    }
+
+    async fn update_policy_for_user(
+        &self,
+        id: wellbeing_core::PolicyId,
+        input: PolicyInput,
+        uid: u32,
+        #[zbus(connection)] conn: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> fdo::Result<()> {
+        let caller = authenticate(conn, header).await?;
+        require_root(caller)?;
+        let owner = policy_handlers::verify_policy_owner_for_target(
+            &self.policy_repo,
+            id.0 as i32,
+            Uid(uid),
+        )
+        .await?;
+        self.update_for_owner(conn, owner, id, input).await
     }
 
     async fn delete_policy(
@@ -113,26 +107,27 @@ impl DaemonInterface {
         #[zbus(header)] header: zbus::message::Header<'_>,
     ) -> fdo::Result<()> {
         let caller = authenticate(conn, header).await?;
-        let policy_id = id.0 as i32;
         let owner_id =
-            policy_handlers::verify_policy_owner(&self.policy_repo, policy_id, caller).await?;
-        let deleted = self
-            .policy_repo
-            .delete(policy_id)
-            .await
-            .map_err(|e| query_handlers::map_err(e, "delete failed"))?;
-        if !deleted {
-            return Err(fdo::Error::Failed("policy not found".into()));
-        }
-        let owner_uid = Uid(owner_id as u32);
-        let _ = signals::policy_changed(conn, owner_uid).await;
-        let _ = self
-            .policy_tx
-            .send(InternalEvent::PolicyChanged {
-                owner_id: owner_uid,
-            })
-            .await;
-        Ok(())
+            policy_handlers::verify_policy_owner(&self.policy_repo, id.0 as i32, caller).await?;
+        self.delete_for_owner(conn, Uid(owner_id as u32), id).await
+    }
+
+    async fn delete_policy_for_user(
+        &self,
+        id: wellbeing_core::PolicyId,
+        uid: u32,
+        #[zbus(connection)] conn: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> fdo::Result<()> {
+        let caller = authenticate(conn, header).await?;
+        require_root(caller)?;
+        let owner = policy_handlers::verify_policy_owner_for_target(
+            &self.policy_repo,
+            id.0 as i32,
+            Uid(uid),
+        )
+        .await?;
+        self.delete_for_owner(conn, owner, id).await
     }
 
     async fn register_plugin(
@@ -219,6 +214,32 @@ impl DaemonInterface {
         require_root(caller)?;
         let blocks = self.blocked_apps.read().await;
         Ok(query_handlers::blocked_entries_for(&blocks, Some(Uid(uid))))
+    }
+
+    async fn get_blocked_domains(
+        &self,
+        #[zbus(connection)] conn: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> fdo::Result<Vec<BlockedDomainEntry>> {
+        let caller = authenticate(conn, header).await?;
+        let blocks = self.blocked_domains.read().await;
+        let scope = match caller.0 {
+            0 => None,
+            _ => Some(caller),
+        };
+        Ok(query_handlers::blocked_domains_for(&blocks, scope))
+    }
+
+    async fn get_blocked_domains_for_user(
+        &self,
+        uid: u32,
+        #[zbus(connection)] conn: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> fdo::Result<Vec<BlockedDomainEntry>> {
+        let caller = authenticate(conn, header).await?;
+        require_root(caller)?;
+        let blocks = self.blocked_domains.read().await;
+        Ok(query_handlers::blocked_domains_for(&blocks, Some(Uid(uid))))
     }
 
     async fn get_app_usage_summary(

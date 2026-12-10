@@ -13,7 +13,7 @@ use crate::platform::linux::PluginRegistry;
 use crate::policy::data::PolicyRepo;
 use crate::reports::data::ReportsRepo;
 
-use super::domain::BlockedAppsMap;
+use super::domain::{BlockedAppsMap, BlockedDomainsMap};
 
 /// Configuration bundle for constructing a [`DaemonInterface`].
 ///
@@ -27,6 +27,7 @@ use super::domain::BlockedAppsMap;
 ///     event_tx: platform.event_tx(),
 ///     clock: Box::new(SystemClock),
 ///     blocked_apps,
+///     blocked_domains,
 ///     tokio_handle: tokio::runtime::Handle::current(),
 ///     policy_tx,
 /// })
@@ -39,6 +40,7 @@ pub struct DaemonInterfaceConfig {
     pub event_tx: UnboundedSender<PlatformEvent>,
     pub clock: Box<dyn Clock>,
     pub blocked_apps: BlockedAppsMap,
+    pub blocked_domains: BlockedDomainsMap,
     pub tokio_handle: tokio::runtime::Handle,
     pub policy_tx: mpsc::Sender<InternalEvent>,
 }
@@ -72,6 +74,7 @@ pub struct DaemonInterface {
     pub(crate) event_tx: UnboundedSender<PlatformEvent>,
     pub(crate) clock: Box<dyn Clock>,
     pub(crate) blocked_apps: BlockedAppsMap,
+    pub(crate) blocked_domains: BlockedDomainsMap,
     pub(crate) policy_tx: mpsc::Sender<InternalEvent>,
     pub(crate) tokio_handle: tokio::runtime::Handle,
 }
@@ -86,6 +89,7 @@ impl DaemonInterface {
             event_tx,
             clock,
             blocked_apps,
+            blocked_domains,
             tokio_handle,
             policy_tx,
         } = config;
@@ -98,6 +102,7 @@ impl DaemonInterface {
             event_tx,
             clock,
             blocked_apps,
+            blocked_domains,
             policy_tx,
             tokio_handle,
         }

@@ -12,7 +12,9 @@ use chrono::{DateTime, TimeZone, Utc};
 use tempfile::TempDir;
 use tokio::sync::RwLock;
 use tokio::sync::mpsc;
-use wellbeing_core::{AppClass, BlockedAppEntry, Uid, VirtualClock};
+use wellbeing_core::{
+    AppClass, BlockedAppEntry, BlockedDomainEntry, DomainPattern, Uid, VirtualClock,
+};
 
 use crate::blocking::EnforcerActor;
 use crate::platform::{Platform, PlatformEvent, PluginRegistry};
@@ -73,8 +75,19 @@ pub async fn setup() -> (
         Uid,
         HashMap<AppClass, BlockedAppEntry>,
     >::new()));
+    let blocked_domains = Arc::new(RwLock::new(HashMap::<
+        Uid,
+        HashMap<DomainPattern, BlockedDomainEntry>,
+    >::new()));
 
-    let (actor, _) = EnforcerActor::new(pool.clone(), platform, clock, signal_tx, blocked_apps);
+    let (actor, _) = EnforcerActor::new(
+        pool.clone(),
+        platform,
+        clock,
+        signal_tx,
+        blocked_apps,
+        blocked_domains,
+    );
 
     (tmp, pool, actor, signal_rx)
 }

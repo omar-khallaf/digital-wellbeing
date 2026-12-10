@@ -123,7 +123,17 @@ impl PolicyRepo {
     }
 
     /// Create a policy within a transaction.
-    pub async fn create(&self, input: PolicyInput, caller: u32) -> anyhow::Result<i64> {
+    ///
+    /// `owner` is the resolved owner uid (from SO_PEERCRED, or the target
+    /// uid on the root-only `*ForUser` path) stored as `user_id`;
+    /// `created_by` is the authenticated caller. The two differ only when
+    /// root creates a policy for another user.
+    pub async fn create(
+        &self,
+        input: PolicyInput,
+        owner: Uid,
+        created_by: Uid,
+    ) -> anyhow::Result<i64> {
         let mut conn = self.pool.client().await?;
         let tx = conn.transaction().await?;
 
@@ -158,8 +168,8 @@ impl PolicyRepo {
             category,
             domain_pattern,
             time_limit_minutes: time_limit,
-            user_id: input.user_id.0 as i32,
-            created_by: caller as i32,
+            user_id: owner.0 as i32,
+            created_by: created_by.0 as i32,
         };
 
         let id = queries::create_policy(&tx, new_policy).await?;

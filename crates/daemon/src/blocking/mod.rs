@@ -24,6 +24,6 @@ pub mod data;
 pub(crate) mod domain;
 
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 
 pub use core::*;

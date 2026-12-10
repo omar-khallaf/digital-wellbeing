@@ -103,6 +103,10 @@ pub trait Daemon {
     async fn get_blocked_apps(&self) -> zbus::Result<Vec<BlockedAppEntry>>;
     async fn get_blocked_apps_for_user(&self, uid: u32) -> zbus::Result<Vec<BlockedAppEntry>>;
 
+    async fn get_blocked_domains(&self) -> zbus::Result<Vec<BlockedDomainEntry>>;
+    async fn get_blocked_domains_for_user(&self, uid: u32)
+    -> zbus::Result<Vec<BlockedDomainEntry>>;
+
     async fn list_categories(&self) -> zbus::Result<Vec<Category>>;
     async fn get_app_categories(&self) -> zbus::Result<Vec<AppCategoryRow>>;
     async fn set_app_category(&self, app_class: &str, category: Category) -> zbus::Result<()>;

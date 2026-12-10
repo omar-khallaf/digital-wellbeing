@@ -51,6 +51,17 @@ pub struct BlockedAppEntry {
     pub blocked_since: u64,
 }
 
+/// An entry in the blocked-domains map that is exposed over D-Bus.
+///
+/// Mirrors [`BlockedAppEntry`] with a domain pattern in place of the app class.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type, Value)]
+pub struct BlockedDomainEntry {
+    pub domain: DomainPattern,
+    pub policy_id: PolicyId,
+    pub reason: BlockReason,
+    pub blocked_since: u64,
+}
+
 /// Payload for the `AppBlocked` D-Bus signal.
 ///
 /// The D-Bus wire signature is `(usby)` — matching the field order below.
@@ -123,6 +134,30 @@ mod tests {
         let (back, _): (AppBlockedSignal, _) = bytes.deserialize().expect("deserialize");
         assert_eq!(back.uid, sig.uid);
         assert_eq!(back.app_class, sig.app_class);
+    }
+
+    #[test]
+    fn blocked_domain_entry_wire_signature_and_roundtrip() {
+        // Given an entry mirroring BlockedAppEntry shape.
+        let entry = BlockedDomainEntry {
+            domain: DomainPattern::new("reddit.com").unwrap(),
+            policy_id: PolicyId(42),
+            reason: BlockReason::CategoryBlock,
+            blocked_since: 1_700_000_000,
+        };
+        // When serialized over the D-Bus wire types.
+        assert_eq!(entry.signature().to_string(), "(sxyt)");
+        let val: Value<'_> = entry.clone().into();
+        let decoded: BlockedDomainEntry = val.try_into().expect("BlockedDomainEntry from Value");
+        let ctxt = zvariant::serialized::Context::new_dbus(LE, 0);
+        let bytes = to_bytes(ctxt, &entry).expect("serialize BlockedDomainEntry");
+        let (back, _): (BlockedDomainEntry, _) = bytes.deserialize().expect("deserialize");
+        // Then every field round-trips.
+        assert_eq!(decoded.domain, entry.domain);
+        assert_eq!(decoded.policy_id, entry.policy_id);
+        assert_eq!(decoded.reason, entry.reason);
+        assert_eq!(back.blocked_since, entry.blocked_since);
+        assert_eq!(back, entry);
     }
 
     #[test]
