@@ -17,3 +17,4 @@ pub mod dbus;
 pub mod policies;
 pub mod reports;
 pub mod theme;
+pub mod vm_change;

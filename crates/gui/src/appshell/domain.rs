@@ -78,16 +78,6 @@ impl Tab {
     }
 }
 
-/// Pointer-identity change gate for `Arc` watch payloads: a
-/// republished identical Arc (same allocation) is a no-op update.
-pub fn arc_payload_changed<T>(prev: &Option<Arc<T>>, next: &Option<Arc<T>>) -> bool {
-    match (prev, next) {
-        (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
-        (None, None) => false,
-        (Some(_), None) | (None, Some(_)) => true,
-    }
-}
-
 /// Minimal shared state between the GPUI entity and background flows.
 ///
 /// No data caches — all screen data lives in per-flow ViewModels emitted
@@ -132,20 +122,5 @@ mod tests {
         ];
         assert_eq!(codes[0], codes[1] - 1);
         assert_eq!(codes[1], codes[2] - 1);
-    }
-
-    // Given the previous and next watch payloads in each combination
-    // When arc_payload_changed gates them
-    // Then only a different Arc allocation (or Some<->None transition)
-    // counts as changed; the identical Arc and None->None do not.
-    #[test]
-    fn arc_payload_changed_truth_table() {
-        let a = Arc::new(1u8);
-        let b = Arc::new(1u8);
-        assert!(!arc_payload_changed::<u8>(&None, &None));
-        assert!(!arc_payload_changed(&Some(a.clone()), &Some(a.clone())));
-        assert!(arc_payload_changed(&Some(a.clone()), &Some(b.clone())));
-        assert!(arc_payload_changed(&Some(a), &None));
-        assert!(arc_payload_changed(&None, &Some(b)));
     }
 }

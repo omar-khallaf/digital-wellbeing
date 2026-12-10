@@ -16,19 +16,18 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::*;
-use gpui_component::ActiveTheme;
 use gpui_component::calendar::Date;
 use gpui_component::date_picker::{DatePickerEvent, DatePickerState};
 use gpui_component::list::ListState;
-use gpui_component::v_flex;
 use tokio::sync::{RwLock, broadcast, watch};
 use wellbeing_core::DateRange;
 
 use crate::chart::DailyBarChartView;
 use crate::components::{
-    AppEntryView, DomainEntryView, RepAppsDelegate, RepDomainsDelegate, RepTitlesDelegate,
-    TitleEntryView,
+    AppEntryView, DomainEntryView, LoadingState, RepAppsDelegate, RepDomainsDelegate,
+    RepTitlesDelegate, TitleEntryView,
 };
+use crate::vm_change::arc_payload_changed;
 
 use super::super::domain::{DailyBar, ReportsViewModel};
 use super::ReportsView;
@@ -171,12 +170,7 @@ impl ReportsScreen {
     /// the lists/chart entities. Runs inside `entity.update` from the
     /// receiver task — never from render.
     fn apply_vm(&mut self, vm: Option<Arc<ReportsViewModel>>, cx: &mut Context<'_, Self>) {
-        let changed = match (&self.vm, &vm) {
-            (Some(prev), Some(next)) => !Arc::ptr_eq(prev, next),
-            (None, None) => false,
-            _ => true,
-        };
-        if !changed {
+        if !arc_payload_changed(&self.vm, &vm) {
             return;
         }
         self.vm = vm;
@@ -282,18 +276,7 @@ impl Render for ReportsScreen {
                 cx,
             )
             .into_any_element(),
-            None => v_flex()
-                .h_full()
-                .items_center()
-                .justify_center()
-                .gap_2()
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted)
-                        .child("Loading..."),
-                )
-                .into_any_element(),
+            None => RenderOnce::render(LoadingState, window, cx).into_any_element(),
         }
     }
 }

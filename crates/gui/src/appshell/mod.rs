@@ -5,7 +5,7 @@
 //!
 //! - `domain.rs` — pure data types (`RenderMode`, `Tab`, `AppState`)
 //! - `data.rs`   — `App` entity struct + all data methods (construction, refresh, inputs)
-//! - `ui/`       — rendering helpers as a module directory (`sidebar`, `header`, `content_area`, `loading_state`)
+//! - `ui/`       — rendering helpers as a module directory (`sidebar`, `header`, `content_area`)
 //!   plus `impl Render for App`
 //!
 //! The module is re-exported through `app.rs` so existing imports in `main.rs` and
@@ -15,5 +15,6 @@ mod data;
 mod domain;
 mod ui;
 
+pub use crate::vm_change::arc_payload_changed;
 pub use data::App;
-pub use domain::{AppState, RenderMode, Tab, arc_payload_changed};
+pub use domain::{AppState, RenderMode, Tab};

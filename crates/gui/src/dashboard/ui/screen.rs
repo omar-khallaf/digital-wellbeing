@@ -10,16 +10,15 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::*;
-use gpui_component::ActiveTheme;
 use gpui_component::list::ListState;
-use gpui_component::v_flex;
 use tokio::sync::watch;
 
 use crate::chart::PieChartView;
 use crate::components::{
-    AppBadge, AppEntryView, DashAppsDelegate, DashTitlesDelegate, TitleEntryView,
+    AppBadge, AppEntryView, DashAppsDelegate, DashTitlesDelegate, LoadingState, TitleEntryView,
 };
 use crate::theme::{color_from_str, danger, parse_hex};
+use crate::vm_change::arc_payload_changed;
 
 use super::super::domain::DashboardViewModel;
 use super::DashboardView;
@@ -84,12 +83,7 @@ impl DashboardScreen {
     /// the lists/chart entities. Runs inside `entity.update` from the
     /// receiver task — never from render.
     fn apply_vm(&mut self, vm: Option<Arc<DashboardViewModel>>, cx: &mut Context<'_, Self>) {
-        let changed = match (&self.vm, &vm) {
-            (Some(prev), Some(next)) => !Arc::ptr_eq(prev, next),
-            (None, None) => false,
-            _ => true,
-        };
-        if !changed {
+        if !arc_payload_changed(&self.vm, &vm) {
             return;
         }
         self.vm = vm;
@@ -186,18 +180,7 @@ impl Render for DashboardScreen {
                 cx,
             )
             .into_any_element(),
-            None => v_flex()
-                .h_full()
-                .items_center()
-                .justify_center()
-                .gap_2()
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted)
-                        .child("Loading..."),
-                )
-                .into_any_element(),
+            None => RenderOnce::render(LoadingState, window, cx).into_any_element(),
         }
     }
 }

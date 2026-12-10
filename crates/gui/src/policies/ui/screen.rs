@@ -20,14 +20,13 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::*;
-use gpui_component::ActiveTheme;
 use gpui_component::input::{InputEvent, InputState, NumberInputEvent, StepAction};
 use gpui_component::list::ListState;
-use gpui_component::v_flex;
 use tokio::sync::{broadcast, watch};
 use wellbeing_core::{AppClass, DomainPattern, PolicyId};
 
-use crate::components::PolListDelegate;
+use crate::components::{LoadingState, PolListDelegate};
+use crate::vm_change::arc_payload_changed;
 
 use super::super::data::PoliciesRepo;
 use super::super::domain::{PoliciesViewModel, PolicyConfigForm, PolicyTarget};
@@ -390,12 +389,7 @@ impl PoliciesScreen {
     /// the list entity. Runs inside `entity.update` from the receiver
     /// task — never from render.
     fn apply_vm(&mut self, vm: Option<Arc<PoliciesViewModel>>, cx: &mut Context<'_, Self>) {
-        let changed = match (&self.vm, &vm) {
-            (Some(prev), Some(next)) => !Arc::ptr_eq(prev, next),
-            (None, None) => false,
-            _ => true,
-        };
-        if !changed {
+        if !arc_payload_changed(&self.vm, &vm) {
             return;
         }
         self.vm = vm;
@@ -436,18 +430,7 @@ impl Render for PoliciesScreen {
                 )
                 .into_any_element()
             }
-            None => v_flex()
-                .h_full()
-                .items_center()
-                .justify_center()
-                .gap_2()
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted)
-                        .child("Loading..."),
-                )
-                .into_any_element(),
+            None => RenderOnce::render(LoadingState, window, cx).into_any_element(),
         }
     }
 }

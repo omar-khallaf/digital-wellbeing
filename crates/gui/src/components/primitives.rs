@@ -1,4 +1,4 @@
-//! Primitive components — card, stat_card, section_title.
+//! Primitive components — card, stat_card, section_title, loading_state.
 //! Every screen uses these; they are the lowest-level visual building blocks.
 //!
 //! Cards are kit `GroupBox`es (fill variant) so surfaces, borders, and
@@ -8,8 +8,10 @@ use gpui::SharedString;
 use gpui::prelude::*;
 use gpui::px;
 use gpui::{AnyElement, App, FontWeight, Hsla, Window, div};
+use gpui_component::ActiveTheme;
 use gpui_component::group_box::{GroupBox, GroupBoxVariants};
 use gpui_component::h_flex;
+use gpui_component::v_flex;
 
 use crate::theme::*;
 
@@ -64,6 +66,25 @@ impl RenderOnce for StatCard {
                     .child(self.value.to_string())
                     .into_any_element(),
             ]))
+    }
+}
+
+/// Centered "Loading..." placeholder shown while a screen has no VM yet.
+pub struct LoadingState;
+
+impl RenderOnce for LoadingState {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        v_flex()
+            .h_full()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted)
+                    .child("Loading..."),
+            )
     }
 }
 
