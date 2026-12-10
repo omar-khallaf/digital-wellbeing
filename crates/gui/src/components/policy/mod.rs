@@ -172,7 +172,7 @@ impl ListDelegate for PolListDelegate {
                 .child(content)
                 .on_click(move |_, _window, app| {
                     app_entity.update(app, |this, cx| {
-                        if let Some(vm) = this.policies_vm.as_mut() {
+                        if let Some(vm) = this.policies_vm_mut() {
                             vm.validation_errors.clear();
                         }
                         if this.policy_edit_id == Some(pid) {

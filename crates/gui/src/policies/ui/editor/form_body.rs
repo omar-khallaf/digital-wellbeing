@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use gpui::prelude::*;
 use gpui::px;
 use gpui::*;
@@ -20,7 +22,9 @@ use crate::policies::ui::EmptyHint;
 pub(crate) struct FormBody {
     pub entity: Entity<GuiApp>,
     pub form: PolicyConfigForm,
-    pub vm: PoliciesViewModel,
+    /// Shared VM (Arc bump per render); the form only reads the
+    /// category list from it.
+    pub vm: Arc<PoliciesViewModel>,
     pub target: PolicyTarget,
     pub is_app_target: bool,
     pub is_cat_target: bool,

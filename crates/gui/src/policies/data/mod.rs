@@ -3,6 +3,8 @@
 mod flow;
 mod repo;
 
+use std::sync::Arc;
+
 pub use flow::spawn_policies_flow;
 pub use repo::{PoliciesData, PoliciesRepo};
 
@@ -21,7 +23,7 @@ impl PoliciesViewModel {
     pub fn recompute_derived(&mut self) {
         let Some(ref data) = self.data else {
             self.app_list.clear();
-            self.categories.clear();
+            self.categories = Arc::default();
             self.policies.clear();
             self.validation_errors.clear();
             return;
@@ -32,7 +34,7 @@ impl PoliciesViewModel {
             .iter()
             .map(|ac| ac.app_class.clone())
             .collect();
-        self.categories = data.categories.clone();
+        self.categories = Arc::from(data.categories.as_slice());
         self.policies = data.policies.clone();
         self.validation_errors.clear();
         // selected_policy: preserved (UI state set by App.policy_edit).

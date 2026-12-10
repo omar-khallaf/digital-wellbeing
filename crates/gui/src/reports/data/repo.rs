@@ -1,8 +1,10 @@
 //! ReportsRepository — timeout-guarded D-Bus fetches with boundary validation.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
+use tokio::sync::RwLock;
 use tokio::time::timeout;
 use tracing::warn;
 use wellbeing_core::*;
@@ -16,11 +18,34 @@ const DBUS_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Debug, Clone)]
 pub struct ReportsRepo {
     pub(crate) bus: BusManager,
+    /// App→category rows are static-ish metadata: cached across
+    /// fetches (shared across repo clones) and cleared via
+    /// [`Self::invalidate_static_cache`] on daemon (re)appearance /
+    /// `PolicyChanged`, instead of refetching on every tick.
+    app_categories_cache: Arc<RwLock<Option<Vec<AppCategoryRow>>>>,
 }
 
 impl ReportsRepo {
     pub fn new(bus: BusManager) -> Self {
-        Self { bus }
+        Self {
+            bus,
+            app_categories_cache: Arc::new(RwLock::new(None)),
+        }
+    }
+
+    /// Drop the cached app→category rows so the next fetch re-reads them.
+    pub async fn invalidate_static_cache(&self) {
+        *self.app_categories_cache.write().await = None;
+    }
+
+    async fn get_app_categories_cached(&self) -> Result<Vec<AppCategoryRow>> {
+        let cached = self.app_categories_cache.read().await.clone();
+        if let Some(app_categories) = cached {
+            return Ok(app_categories);
+        }
+        let app_categories = self.get_app_categories().await?;
+        *self.app_categories_cache.write().await = Some(app_categories.clone());
+        Ok(app_categories)
     }
 
     pub(crate) async fn proxy(&self) -> Result<DaemonProxy<'static>> {
@@ -124,7 +149,7 @@ impl ReportsRepo {
             day_seed,
         ) = tokio::join!(
             self.get_daily_bar_totals(&start, &end),
-            self.get_app_categories(),
+            self.get_app_categories_cached(),
             self.get_app_usage_summary(&start, &end),
             self.get_title_usage_summary(&start, &end),
             self.get_domain_usage_range(&start, &end),

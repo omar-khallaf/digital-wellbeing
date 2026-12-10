@@ -7,6 +7,8 @@
 
 mod editor;
 
+use std::sync::Arc;
+
 use gpui::prelude::*;
 use gpui::*;
 use gpui_component::v_flex;
@@ -26,7 +28,7 @@ impl GuiApp {
         &mut self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
-        vm: &PoliciesViewModel,
+        vm: &Arc<PoliciesViewModel>,
     ) -> AnyElement {
         let entity = cx.entity();
         let loaded = self.pol_list.is_some();
@@ -107,13 +109,13 @@ pub fn render_policies_view(
     this: &mut GuiApp,
     window: &mut Window,
     cx: &mut Context<'_, GuiApp>,
-    vm: &PoliciesViewModel,
+    vm: &Arc<PoliciesViewModel>,
 ) -> AnyElement {
     this.render_policies(window, cx, vm)
 }
 
 /// Stub — gpui types unavailable without feature.
 #[cfg(not(feature = "gui-gpui"))]
-pub fn render_policies_view(_: &mut (), _: &mut (), _: &mut (), _: &PoliciesViewModel) -> ! {
+pub fn render_policies_view(_: &mut (), _: &mut (), _: &mut (), _: &Arc<PoliciesViewModel>) -> ! {
     panic!("gpui not enabled (feature gui-gpui is off)")
 }

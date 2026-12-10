@@ -2,6 +2,7 @@
 //! and stores the latest ViewModels received from background flows.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use gpui::prelude::*;
 use gpui::*;
@@ -28,7 +29,7 @@ pub struct App {
     pub(crate) active_tab: Tab,
     pub(crate) state: Arc<AppState>,
     pub(crate) dashboard_vm: Option<Arc<dashboard::DashboardViewModel>>,
-    pub(crate) policies_vm: Option<policies::PoliciesViewModel>,
+    pub(crate) policies_vm: Option<Arc<policies::PoliciesViewModel>>,
     pub(crate) reports_vm: Option<Arc<reports::ReportsViewModel>>,
     /// Live editing state for the policy editor (target + form).
     pub(crate) policy_edit: Option<(policies::PolicyTarget, policies::PolicyConfigForm)>,
@@ -65,6 +66,9 @@ pub struct App {
     pub(crate) reports_refresh_tx: Option<tokio::sync::broadcast::Sender<()>>,
     /// Broadcast sender to trigger the policies background flow refresh.
     pub(crate) pol_refresh_tx: Option<tokio::sync::broadcast::Sender<()>>,
+    /// Broadcast sender to trigger the dashboard background flow refresh
+    /// (activation catch-up on tab switch).
+    pub(crate) dash_refresh_tx: Option<tokio::sync::broadcast::Sender<()>>,
 
     // ── gpui-component `List` state entities ────────────────────────────
     // Lazily initialised during the first `render()` pass, then reused.
@@ -72,7 +76,7 @@ pub struct App {
     // Dashboard
     /// Chart entities owning the kit plots: hover notify from a plot
     /// targets the painting view, so these scope chart repaints to the
-    /// chart subtree. State pushed from `sync_list_delegates`.
+    /// chart subtree. State pushed from the per-screen sync fns.
     pub(crate) pie_app_view: Option<Entity<PieChartView>>,
     pub(crate) pie_category_view: Option<Entity<PieChartView>>,
     pub(crate) daily_bar_view: Option<Entity<DailyBarChartView<crate::reports::DailyBar>>>,
@@ -119,6 +123,7 @@ impl App {
             policies_repo: None,
             reports_refresh_tx: None,
             pol_refresh_tx: None,
+            dash_refresh_tx: None,
 
             pie_app_view: None,
             pie_category_view: None,
@@ -134,7 +139,28 @@ impl App {
 
     pub fn switch_tab(&mut self, tab: Tab, cx: &mut Context<'_, Self>) {
         self.active_tab = tab;
+        // Publish the active screen for the background flows (they
+        // defer fetches while hidden), then nudge the newly-active
+        // screen's flow: it performs a catch-up fetch only if it
+        // marked itself dirty (or never loaded) while hidden.
+        self.state.active_tab.store(tab.code(), Ordering::Relaxed);
+        let tx = match tab {
+            Tab::Dashboard => &self.dash_refresh_tx,
+            Tab::Policies => &self.pol_refresh_tx,
+            Tab::Reports => &self.reports_refresh_tx,
+        };
+        if let Some(tx) = tx {
+            let _ = tx.send(());
+        }
         cx.notify();
+    }
+
+    /// Mutable access to the policies VM with copy-on-write: the VM is
+    /// shared as `Arc` for cheap per-render threading, so editor
+    /// mutations (validation errors) clone-on-write only when another
+    /// `Arc` reference is still live.
+    pub(crate) fn policies_vm_mut(&mut self) -> Option<&mut policies::PoliciesViewModel> {
+        self.policies_vm.as_mut().map(Arc::make_mut)
     }
 
     pub fn set_policy_task(&mut self, task: gpui::Task<()>) {
@@ -153,11 +179,15 @@ impl App {
         self.pol_refresh_tx = Some(tx);
     }
 
+    pub fn set_dash_refresh_tx(&mut self, tx: tokio::sync::broadcast::Sender<()>) {
+        self.dash_refresh_tx = Some(tx);
+    }
+
     pub fn set_dashboard_vm(&mut self, vm: Option<Arc<crate::dashboard::DashboardViewModel>>) {
         self.dashboard_vm = vm;
     }
 
-    pub fn set_policies_vm(&mut self, vm: Option<crate::policies::PoliciesViewModel>) {
+    pub fn set_policies_vm(&mut self, vm: Option<Arc<crate::policies::PoliciesViewModel>>) {
         self.policies_vm = vm;
     }
 

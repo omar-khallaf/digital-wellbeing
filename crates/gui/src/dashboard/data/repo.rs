@@ -4,9 +4,11 @@
 //! connection never blocks the caller indefinitely.  Returns domain types
 //! directly; the caller (viewmodel builder) never touches D-Bus.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
+use tokio::sync::RwLock;
 use tokio::time::timeout;
 use tracing::warn;
 use wellbeing_core::*;
@@ -24,11 +26,53 @@ const DBUS_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Debug, Clone)]
 pub struct DashboardRepo {
     pub(crate) bus: BusManager,
+    /// Static-ish metadata (categories, app→category rows): fetched
+    /// once per presence/policy generation instead of on every
+    /// `fetch_all` (the per-minute `UsageUpdated` tick included).
+    /// Shared across repo clones; cleared via
+    /// [`Self::invalidate_static_cache`].
+    static_cache: Arc<RwLock<DashboardStaticCache>>,
+}
+
+#[derive(Debug, Default)]
+struct DashboardStaticCache {
+    categories: Option<Vec<Category>>,
+    app_categories: Option<Vec<AppCategoryRow>>,
 }
 
 impl DashboardRepo {
     pub fn new(bus: BusManager) -> Self {
-        Self { bus }
+        Self {
+            bus,
+            static_cache: Arc::new(RwLock::new(DashboardStaticCache::default())),
+        }
+    }
+
+    /// Drop cached static metadata so the next fetch re-reads it.
+    /// Called on daemon (re)appearance and on `PolicyChanged` (the
+    /// daemon emits it for category assignments too).
+    pub async fn invalidate_static_cache(&self) {
+        *self.static_cache.write().await = DashboardStaticCache::default();
+    }
+
+    async fn list_categories_cached(&self) -> Result<Vec<Category>> {
+        let cached = self.static_cache.read().await.categories.clone();
+        if let Some(categories) = cached {
+            return Ok(categories);
+        }
+        let categories = self.list_categories().await?;
+        self.static_cache.write().await.categories = Some(categories.clone());
+        Ok(categories)
+    }
+
+    async fn get_app_categories_cached(&self) -> Result<Vec<AppCategoryRow>> {
+        let cached = self.static_cache.read().await.app_categories.clone();
+        if let Some(app_categories) = cached {
+            return Ok(app_categories);
+        }
+        let app_categories = self.get_app_categories().await?;
+        self.static_cache.write().await.app_categories = Some(app_categories.clone());
+        Ok(app_categories)
     }
 
     /// Returns `Err` if the daemon is unreachable.
@@ -151,8 +195,8 @@ impl DashboardRepo {
             self.get_day_events(day_start_ms, day_end_ms),
             self.get_pre_midnight_seed(day_start_ms),
             self.get_category_usage_summary(&start, &end),
-            self.list_categories(),
-            self.get_app_categories(),
+            self.list_categories_cached(),
+            self.get_app_categories_cached(),
             self.get_app_usage_summary(&start, &end),
             self.get_title_usage_summary(&start, &end),
         );
@@ -201,6 +245,54 @@ impl DashboardRepo {
         })
     }
 
+    /// Fetch only the data a `UsageUpdated` tick can have changed:
+    /// today's summaries + day events/seed + bridge status. Blocked
+    /// lists and static metadata are left to their own targeted
+    /// handlers / cache, so the per-minute tick costs 6 calls instead
+    /// of a full fetch. Per-field degradation mirrors `fetch_all`.
+    pub async fn fetch_usage(&self, range: DateRange) -> DashboardUsage {
+        let start = range.start_str();
+        let end = range.end_str();
+        let today = chrono::Utc::now().date_naive();
+        let (day_start_ms, day_end_ms) = crate::dashboard::day_bounds_ms(today);
+
+        let (bridge, day_events, day_seed, cat_summary, app_sum, title_sum) = tokio::join!(
+            self.get_bridge_status(),
+            self.get_day_events(day_start_ms, day_end_ms),
+            self.get_pre_midnight_seed(day_start_ms),
+            self.get_category_usage_summary(&start, &end),
+            self.get_app_usage_summary(&start, &end),
+            self.get_title_usage_summary(&start, &end),
+        );
+
+        DashboardUsage {
+            bridge_connected: bridge.unwrap_or_else(|e| {
+                warn!("dashboard: get_bridge_status failed: {e}");
+                false
+            }),
+            day_events: day_events.unwrap_or_else(|e| {
+                warn!("dashboard: get_day_events failed: {e}");
+                vec![]
+            }),
+            day_seed: day_seed.unwrap_or_else(|e| {
+                warn!("dashboard: get_pre_midnight_seed failed: {e}");
+                None
+            }),
+            category_summary: cat_summary.unwrap_or_else(|e| {
+                warn!("dashboard: get_category_usage_summary failed: {e}");
+                vec![]
+            }),
+            app_summary: app_sum.unwrap_or_else(|e| {
+                warn!("dashboard: get_app_usage_summary failed: {e}");
+                vec![]
+            }),
+            title_summary: title_sum.unwrap_or_else(|e| {
+                warn!("dashboard: get_title_usage_summary failed: {e}");
+                vec![]
+            }),
+        }
+    }
+
     /// Fetch aggregated per-app totals across a date range, sorted by total_millis DESC.
     async fn get_app_usage_summary(&self, start: &str, end: &str) -> Result<Vec<AppUsageSummary>> {
         let proxy = self.proxy().await?;
@@ -242,5 +334,18 @@ pub struct DashboardData {
     /// Pre-aggregated per-app totals, sorted by total_millis DESC from SQL.
     pub app_summary: Vec<AppUsageSummary>,
     /// Pre-aggregated per-title totals, sorted by total_millis DESC from SQL.
+    pub title_summary: Vec<TitleUsageSummary>,
+}
+
+/// Usage-only bundle for the targeted `UsageUpdated` patch (see
+/// [`DashboardRepo::fetch_usage`]); patched into
+/// `DashboardData` fields of the same names.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DashboardUsage {
+    pub bridge_connected: bool,
+    pub day_events: Vec<DayEventRow>,
+    pub day_seed: Option<(i64, AppClass)>,
+    pub category_summary: Vec<CategoryUsageSummary>,
+    pub app_summary: Vec<AppUsageSummary>,
     pub title_summary: Vec<TitleUsageSummary>,
 }

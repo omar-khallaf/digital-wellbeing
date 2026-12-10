@@ -16,4 +16,4 @@ mod domain;
 mod ui;
 
 pub use data::App;
-pub use domain::{AppState, RenderMode, Tab};
+pub use domain::{AppState, RenderMode, Tab, arc_payload_changed};

@@ -177,6 +177,7 @@ fn build_app_slices(
                 app_class,
                 display_name,
                 color_hsla: None,
+                other: false,
             }
         })
         .collect();
@@ -185,6 +186,29 @@ fn build_app_slices(
         b.percentage
             .partial_cmp(&a.percentage)
             .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    cap_slices(slices)
+}
+
+/// Largest number of named slices per pie; the remainder aggregates
+/// into one "Other" slice so slice counts (and per-paint work) stay
+/// bounded regardless of how many apps/categories exist.
+const MAX_PIE_SLICES: usize = 8;
+
+/// Cap `slices` (pre-sorted by percentage DESC) at [`MAX_PIE_SLICES`],
+/// folding the tail into a single trailing "Other" slice whose
+/// percentage is the tail sum (totals still sum to ~100).
+fn cap_slices(mut slices: Vec<Slice>) -> Vec<Slice> {
+    if slices.len() <= MAX_PIE_SLICES {
+        return slices;
+    }
+    let percentage: f64 = slices.drain(MAX_PIE_SLICES..).map(|s| s.percentage).sum();
+    slices.push(Slice {
+        app_class: "Other".into(),
+        display_name: "Other".into(),
+        color_hsla: None,
+        percentage,
+        other: true,
     });
     slices
 }
@@ -217,6 +241,7 @@ fn build_category_slices(
                 app_class: cat_name.to_owned(),
                 display_name: cat_name.to_owned(),
                 color_hsla: crate::theme::parse_hex(&color),
+                other: false,
             }
         })
         .collect();
@@ -226,7 +251,7 @@ fn build_category_slices(
             .partial_cmp(&a.percentage)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
-    slices
+    cap_slices(slices)
 }
 
 /// Build top-10 apps from pre-aggregated, pre-sorted daemon data.
@@ -352,5 +377,52 @@ mod tests {
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0].domain, "youtube.com");
         assert_eq!(cards[0].blocked_since.timestamp_millis(), 1_700_000_000_000);
+    }
+
+    fn app_summary(total_millis: i64, name: &str) -> AppUsageSummary {
+        AppUsageSummary {
+            app_class: wellbeing_core::AppClass::new(name).expect("valid app class"),
+            total_millis,
+        }
+    }
+
+    // Given more distinct apps than the pie cap
+    // When app slices are built
+    // Then only the top 8 appear plus one aggregated "Other" slice, and
+    // percentages still sum to ~100.
+    #[test]
+    fn app_slices_cap_at_top_eight_plus_other() {
+        let summary: Vec<AppUsageSummary> = (0..10)
+            .map(|i| app_summary(100 - i * 5, &format!("app{i}")))
+            .collect();
+
+        let slices = build_app_slices(&summary, &[]);
+
+        assert_eq!(slices.len(), 9);
+        assert_eq!(slices[8].display_name, "Other");
+        assert!(slices[8].other);
+        let total: f64 = slices.iter().map(|s| s.percentage).sum();
+        assert!((total - 100.0).abs() < 0.001, "percentages sum to {total}");
+        // Tail (60 + 55 of 775 total) aggregates into Other.
+        let expected_other = (60.0 + 55.0) / 775.0 * 100.0;
+        assert!((slices[8].percentage - expected_other).abs() < 0.001);
+    }
+
+    // Given fewer apps than the pie cap
+    // When app slices are built
+    // Then slices pass through unchanged (no synthetic Other slice).
+    #[test]
+    fn app_slices_under_cap_unchanged() {
+        let summary = vec![
+            app_summary(300, "alpha"),
+            app_summary(200, "beta"),
+            app_summary(100, "gamma"),
+        ];
+
+        let slices = build_app_slices(&summary, &[]);
+
+        assert_eq!(slices.len(), 3);
+        assert!(slices.iter().all(|s| !s.other));
+        assert_eq!(slices[0].display_name, "alpha");
     }
 }

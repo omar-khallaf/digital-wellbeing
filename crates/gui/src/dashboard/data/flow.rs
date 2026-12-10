@@ -3,14 +3,19 @@
 //! repository, patches the ViewModel in-place, and emits it to the GPUI thread.
 //!
 //! Each D-Bus signal triggers a targeted re-fetch:
-//! - `PolicyChanged` → full fetch via `fetch_all`
+//! - `PolicyChanged` → full fetch via `fetch_all` (static cache invalidated)
 //! - `AppBlocked` → blocked apps only, patches `data.blocked`
 //! - `DomainBlocked` → blocked domains only, patches `data.blocked_domains`
-//! - `UsageUpdated` → full fetch via `fetch_all`
+//! - `UsageUpdated` → today's summaries/day-events/bridge only
+//!
+//! Fetches run only while the Dashboard screen is active; while hidden
+//! the flow marks itself dirty and the activation refresh (sent by
+//! `App::switch_tab`) performs one catch-up fetch.
 //!
 //! The `DashboardViewModel` persists across updates (like a Compose ViewModel)
 //! and is patched in-place rather than rebuilt from a cache — no `cached_data`.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
@@ -20,6 +25,7 @@ use tokio::sync::watch;
 use tracing::{info, warn};
 use wellbeing_core::DateRange;
 
+use crate::app::Tab;
 use crate::dashboard::domain::DashboardViewModel;
 use crate::dbus::DaemonPresenceEvent;
 use crate::dbus::client::DaemonProxy;
@@ -41,13 +47,17 @@ enum FlowSignal {
 /// Shared application state that the dashboard flow reads.
 pub struct FlowState {
     pub uid: u32,
+    /// Active screen ([`Tab::code`]); this flow fetches only while it
+    /// reads `Tab::Dashboard` and defers (dirty) while hidden.
+    pub active_tab: Arc<std::sync::atomic::AtomicU8>,
 }
 
 /// Spawn the dashboard background flow.
 ///
 /// The flow maintains a persistent `DashboardViewModel` that is patched
 /// in-place as D-Bus signals arrive:
-/// - `PolicyChanged` / `UsageUpdated` / daemon reconnect / manual refresh → full fetch
+/// - `PolicyChanged` / daemon reconnect / manual refresh → full fetch
+/// - `UsageUpdated` → only today's usage data (`fetch_usage`)
 /// - `AppBlocked` → only `get_blocked_apps()`, patches `data.blocked`
 /// - `DomainBlocked` → only `get_blocked_domains()`, patches `data.blocked_domains`
 pub fn spawn_dashboard_flow(
@@ -55,7 +65,7 @@ pub fn spawn_dashboard_flow(
     state: std::sync::Arc<FlowState>,
     mut presence_rx: broadcast::Receiver<DaemonPresenceEvent>,
     mut refresh_rx: broadcast::Receiver<()>,
-    vm_tx: watch::Sender<Option<DashboardViewModel>>,
+    vm_tx: watch::Sender<Option<Arc<DashboardViewModel>>>,
 ) {
     // uid-free daemon surface: caller identity comes from SO_PEERCRED.
     let _ = state.uid;
@@ -68,6 +78,9 @@ pub fn spawn_dashboard_flow(
         // Accumulates data from signal-driven fetches; never rebuilt from cache.
         let mut current_vm = DashboardViewModel::default();
         let mut gen_cnt: u64 = 0;
+        // Set when a fetch-triggering event arrives while the Dashboard
+        // screen is hidden; the activation refresh consumes it.
+        let mut dirty = false;
 
         info!("dashboard flow started");
 
@@ -144,9 +157,8 @@ pub fn spawn_dashboard_flow(
                             daemon_available = ok;
                             proxy_subscribed = false;
                             if ok {
-                                gen_cnt += 1;
-                                let my_gen = gen_cnt;
-                                do_full_fetch(&repo, &mut current_vm, &vm_tx, my_gen, &mut gen_cnt).await;
+                                repo.invalidate_static_cache().await;
+                                fetch_full_when_active(&state, &repo, &mut current_vm, &vm_tx, &mut gen_cnt, &mut dirty).await;
                             }
                         }
                         DaemonPresenceEvent::Disappeared => {
@@ -157,39 +169,58 @@ pub fn spawn_dashboard_flow(
                 }
                 signal = signal_rx.recv() => {
                     match signal {
-                        Some(FlowSignal::PolicyChanged)
-                        | Some(FlowSignal::UsageUpdated) => {
+                        Some(FlowSignal::PolicyChanged) => {
                             if daemon_available {
-                                gen_cnt += 1;
-                                let my_gen = gen_cnt;
-                                do_full_fetch(&repo, &mut current_vm, &vm_tx, my_gen, &mut gen_cnt).await;
+                                repo.invalidate_static_cache().await;
+                                fetch_full_when_active(&state, &repo, &mut current_vm, &vm_tx, &mut gen_cnt, &mut dirty).await;
+                            }
+                        }
+                        Some(FlowSignal::UsageUpdated) => {
+                            if daemon_available {
+                                if Tab::Dashboard.is_active(&state.active_tab) {
+                                    gen_cnt += 1;
+                                    let my_gen = gen_cnt;
+                                    if do_usage_fetch(&repo, &mut current_vm, &vm_tx, my_gen, &mut gen_cnt).await {
+                                        dirty = false;
+                                    }
+                                } else {
+                                    dirty = true;
+                                }
                             }
                         }
                         Some(FlowSignal::DomainBlocked) => {
                             if daemon_available {
-                                match repo.get_blocked_domains().await {
-                                    Ok(blocked_domains) => {
-                                        if let Some(ref mut data) = current_vm.data {
-                                            data.blocked_domains = blocked_domains;
-                                            current_vm.recompute_blocked();
-                                            let _ = vm_tx.send(Some(current_vm.clone()));
+                                if Tab::Dashboard.is_active(&state.active_tab) {
+                                    match repo.get_blocked_domains().await {
+                                        Ok(blocked_domains) => {
+                                            if let Some(ref mut data) = current_vm.data {
+                                                data.blocked_domains = blocked_domains;
+                                                current_vm.recompute_blocked();
+                                                let _ = vm_tx.send(Some(Arc::new(current_vm.clone())));
+                                            }
                                         }
+                                        Err(e) => warn!("dashboard: blocked domains fetch failed: {e}"),
                                     }
-                                    Err(e) => warn!("dashboard: blocked domains fetch failed: {e}"),
+                                } else {
+                                    dirty = true;
                                 }
                             }
                         }
                         Some(FlowSignal::AppBlocked) => {
                             if daemon_available {
-                                match repo.get_blocked_apps().await {
-                                    Ok(blocked) => {
-                                        if let Some(ref mut data) = current_vm.data {
-                                            data.blocked = blocked;
-                                            current_vm.recompute_blocked();
-                                            let _ = vm_tx.send(Some(current_vm.clone()));
+                                if Tab::Dashboard.is_active(&state.active_tab) {
+                                    match repo.get_blocked_apps().await {
+                                        Ok(blocked) => {
+                                            if let Some(ref mut data) = current_vm.data {
+                                                data.blocked = blocked;
+                                                current_vm.recompute_blocked();
+                                                let _ = vm_tx.send(Some(Arc::new(current_vm.clone())));
+                                            }
                                         }
+                                        Err(e) => warn!("dashboard: blocked fetch failed: {e}"),
                                     }
-                                    Err(e) => warn!("dashboard: blocked fetch failed: {e}"),
+                                } else {
+                                    dirty = true;
                                 }
                             }
                         }
@@ -201,25 +232,54 @@ pub fn spawn_dashboard_flow(
                     }
                 }
                 Ok(_) = refresh_rx.recv() => {
-                                gen_cnt += 1;
-                                let my_gen = gen_cnt;
-                                do_full_fetch(&repo, &mut current_vm, &vm_tx, my_gen, &mut gen_cnt).await;
+                    // Activation catch-up (switch_tab) / initial load:
+                    // fetch only when stale or never loaded, and only
+                    // while this screen is the active one.
+                    if dirty
+                        || current_vm.data.is_none()
+                        || !Tab::Dashboard.is_active(&state.active_tab)
+                    {
+                        fetch_full_when_active(&state, &repo, &mut current_vm, &vm_tx, &mut gen_cnt, &mut dirty).await;
+                    }
                 }
             };
         }
     });
 }
 
+/// Full-fetch the dashboard when its screen is active (clearing
+/// `dirty` on an applied fetch); while hidden, mark `dirty` so the
+/// activation refresh performs one catch-up fetch.
+async fn fetch_full_when_active(
+    state: &FlowState,
+    repo: &DashboardRepo,
+    vm: &mut DashboardViewModel,
+    tx: &watch::Sender<Option<Arc<DashboardViewModel>>>,
+    gen_cnt: &mut u64,
+    dirty: &mut bool,
+) {
+    if Tab::Dashboard.is_active(&state.active_tab) {
+        *gen_cnt += 1;
+        let my_gen = *gen_cnt;
+        if do_full_fetch(repo, vm, tx, my_gen, gen_cnt).await {
+            *dirty = false;
+        }
+    } else {
+        *dirty = true;
+    }
+}
+
 /// Fetch ALL dashboard data and update the ViewModel's raw data + derived state.
 ///
 /// Falls back to the last good state on error — the VM is never cleared.
+/// Returns `true` when the fetched data was applied to the VM.
 async fn do_full_fetch(
     repo: &DashboardRepo,
     vm: &mut DashboardViewModel,
-    tx: &watch::Sender<Option<DashboardViewModel>>,
+    tx: &watch::Sender<Option<Arc<DashboardViewModel>>>,
     fetch_gen: u64,
     gen_cnt: &mut u64,
-) {
+) -> bool {
     let today = Utc::now().date_naive();
     match repo
         .fetch_all(DateRange {
@@ -231,14 +291,52 @@ async fn do_full_fetch(
         Ok(data) => {
             // STALENESS CHECK: if a newer signal arrived, discard this result
             if fetch_gen != *gen_cnt {
-                return;
+                return false;
             }
             vm.data = Some(data);
             vm.recompute_derived();
-            let _ = tx.send(Some(vm.clone()));
+            let _ = tx.send(Some(Arc::new(vm.clone())));
+            true
         }
         Err(e) => {
             warn!("dashboard: fetch_all failed: {e}");
+            false
         }
     }
+}
+
+/// Targeted `UsageUpdated` patch: refresh only the usage-derived fields
+/// in the existing raw data, then recompute derived state. Blocked
+/// lists/static metadata keep their values from the last full fetch
+/// (their own signals refresh them). Returns `true` when applied;
+/// `false` when discarded as stale or no full fetch has landed yet.
+async fn do_usage_fetch(
+    repo: &DashboardRepo,
+    vm: &mut DashboardViewModel,
+    tx: &watch::Sender<Option<Arc<DashboardViewModel>>>,
+    fetch_gen: u64,
+    gen_cnt: &mut u64,
+) -> bool {
+    let today = Utc::now().date_naive();
+    let usage = repo
+        .fetch_usage(DateRange {
+            start: today,
+            end: today,
+        })
+        .await;
+    if fetch_gen != *gen_cnt {
+        return false;
+    }
+    let Some(ref mut data) = vm.data else {
+        return false;
+    };
+    data.bridge_connected = usage.bridge_connected;
+    data.day_events = usage.day_events;
+    data.day_seed = usage.day_seed;
+    data.category_summary = usage.category_summary;
+    data.app_summary = usage.app_summary;
+    data.title_summary = usage.title_summary;
+    vm.recompute_derived();
+    let _ = tx.send(Some(Arc::new(vm.clone())));
+    true
 }

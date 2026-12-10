@@ -1,5 +1,7 @@
 //! Policies domain types — pure data structures, no gpui dependency.
 
+use std::sync::Arc;
+
 use wellbeing_core::{
     AppClass, Category, DomainPattern, Effect, PolicyData, PolicyInput, TargetType, TimeWindow,
 };
@@ -19,7 +21,9 @@ pub struct PoliciesViewModel {
     pub app_list: Vec<AppClass>,
     /// Currently-edited policy target + form data, if any.
     pub selected_policy: Option<(PolicyTarget, PolicyConfigForm)>,
-    pub categories: Vec<Category>,
+    /// Shared slice so per-render threading is an `Arc` bump, not a
+    /// `Vec<Category>` copy.
+    pub categories: Arc<[Category]>,
     /// All policies for the current user (or all users if admin).
     pub policies: Vec<PolicyData>,
     /// Per-field validation error messages shown in the PolicyEditor.

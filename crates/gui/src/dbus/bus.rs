@@ -127,8 +127,10 @@ async fn name_owner_watch_on_bus_broadcast(
 /// Manages system + session D-Bus connections and the daemon proxy lifecycle.
 ///
 /// Holds connections to BOTH busses simultaneously and uses 4-step resolution
-/// to find the daemon (preferring system bus). Provides a factory for creating
-/// fresh `DaemonProxy` instances so callers never share a stale proxy.
+/// to find the daemon (preferring system bus). Caches one `DaemonProxy` per
+/// resolution (cleared on re-resolve) so per-call proxy creation — and the
+/// bus-lock serialization it caused — happens once per resolution, not per
+/// D-Bus call.
 ///
 /// All mutable state is behind `Arc<Mutex<…>>` so the manager can be shared
 /// across repositories and flows. Lock contention is negligible (a few µs per
@@ -143,6 +145,11 @@ struct BusManagerInner {
     sys_conn: Connection,
     sess_conn: Connection,
     status: ConnectionStatus,
+    /// Cached daemon proxy for the current resolution: zbus proxies are
+    /// stateless handles over the connection, so one creation serves
+    /// every call (refcount clone per caller). Cleared whenever the
+    /// resolution changes (`re_resolve` / last-resort re-select).
+    proxy: Option<DaemonProxy<'static>>,
 }
 
 impl BusManager {
@@ -171,17 +178,25 @@ impl BusManager {
                 sys_conn,
                 sess_conn,
                 status,
+                proxy: None,
             })),
         }
     }
 
-    /// Create a fresh `DaemonProxy` on the active connection.
+    /// Return the cached `DaemonProxy` for the current resolution,
+    /// creating (and caching) it on first use. The cache is cleared by
+    /// `re_resolve`, so a stale proxy never outlives a bus change.
     ///
     /// Returns `Ok(proxy)` if the daemon was reachable at last resolution
     /// AND the proxy can be created.  Returns `Err` when the daemon is
-    /// unreachable or the connection is broken.
+    /// unreachable or the connection is broken. Creation keeps the
+    /// existing 5s timeout/fallback semantics; cache hits are a lock +
+    /// refcount clone.
     pub async fn create_proxy(&self) -> Result<DaemonProxy<'static>, anyhow::Error> {
-        let inner = self.inner.lock().await;
+        let mut inner = self.inner.lock().await;
+        if let Some(proxy) = &inner.proxy {
+            return Ok(proxy.clone());
+        }
         if inner.status.is_connected() {
             let conn = if inner.status.bus_type() == Some(BusType::System) {
                 &inner.sys_conn
@@ -189,7 +204,10 @@ impl BusManager {
                 &inner.sess_conn
             };
             match create_daemon_proxy(conn).await {
-                Ok(p) => return Ok(p),
+                Ok(p) => {
+                    inner.proxy = Some(p.clone());
+                    return Ok(p);
+                }
                 Err(e) => {
                     warn!(%e, "proxy creation failed on active connection, trying fallback");
                     // Try the other bus in case the daemon moved.
@@ -199,6 +217,7 @@ impl BusManager {
                         &inner.sys_conn
                     };
                     if let Ok(p) = create_daemon_proxy(fallback).await {
+                        inner.proxy = Some(p.clone());
                         return Ok(p);
                     }
                 }
@@ -209,9 +228,8 @@ impl BusManager {
             .await
             .ok_or_else(|| anyhow::anyhow!("daemon unreachable"))?;
         let proxy = create_daemon_proxy(&conn).await?;
-        drop(inner);
-        let mut inner = self.inner.lock().await;
         inner.status = ConnectionStatus::Connected(bt);
+        inner.proxy = Some(proxy.clone());
         Ok(proxy)
     }
 
@@ -219,6 +237,9 @@ impl BusManager {
     /// Returns `true` if the daemon became (or remains) reachable.
     pub async fn re_resolve(&self) -> bool {
         let mut inner = self.inner.lock().await;
+        // Resolution is about to change: drop the cached proxy so the
+        // next `create_proxy` rebuilds against the resolved bus.
+        inner.proxy = None;
         match select_daemon_bus(&inner.sys_conn, &inner.sess_conn).await {
             Some((_, bt)) => {
                 inner.status = ConnectionStatus::Connected(bt);

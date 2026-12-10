@@ -5,6 +5,7 @@
 //! and is patched in-place rather than rebuilt from a builder function.
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicU8;
 
 use futures::StreamExt;
 use tokio::sync::RwLock;
@@ -13,6 +14,7 @@ use tokio::sync::watch;
 use tracing::{info, warn};
 use wellbeing_core::DateRange;
 
+use crate::app::Tab;
 use crate::dbus::DaemonPresenceEvent;
 use crate::reports::ReportsViewModel;
 
@@ -33,18 +35,23 @@ enum FlowSignal {
 pub struct FlowState {
     pub uid: u32,
     pub selected_range: Arc<RwLock<DateRange>>,
+    /// Active screen ([`Tab::code`]); this flow fetches only while it
+    /// reads `Tab::Reports` and defers (dirty) while hidden.
+    pub active_tab: Arc<AtomicU8>,
 }
 
 /// Refreshes on:
-/// - `app_blocked` / `policy_changed` / `domain_blocked` / `usage_updated` D-Bus signals
+/// - `policy_changed` / `usage_updated` D-Bus signals (`app_blocked` /
+///   `domain_blocked` are ignored: the reports VM carries no blocked
+///   state, so those signals trigger no fetch)
 /// - Daemon presence change (reconnect)
-/// - Manual refresh trigger (range change, etc.)
+/// - Manual refresh trigger (range change / activation catch-up)
 pub fn spawn_reports_flow(
     repo: ReportsRepo,
     state: Arc<FlowState>,
     mut presence_rx: broadcast::Receiver<DaemonPresenceEvent>,
     mut refresh_rx: broadcast::Receiver<()>,
-    vm_tx: watch::Sender<Option<ReportsViewModel>>,
+    vm_tx: watch::Sender<Option<Arc<ReportsViewModel>>>,
 ) {
     // uid-free daemon surface: caller identity comes from SO_PEERCRED.
     let _ = state.uid;
@@ -56,6 +63,12 @@ pub fn spawn_reports_flow(
         // Persistent ViewModel — like a Compose ViewModel with StateFlow.
         let mut current_vm = ReportsViewModel::default();
         let mut generation: u64 = 0;
+        // Set when a fetch-triggering event arrives while the Reports
+        // screen is hidden; the activation refresh consumes it.
+        let mut dirty = false;
+        // Range of the last applied fetch, so an activation refresh
+        // with an unchanged range and clean state does not refetch.
+        let mut fetched_range: Option<DateRange> = None;
 
         info!("reports flow started");
 
@@ -122,9 +135,8 @@ pub fn spawn_reports_flow(
                             daemon_available = ok;
                             proxy_subscribed = false;
                             if ok {
-                                generation += 1;
-                                let my_gen = generation;
-                                do_full_fetch(&repo, &state, &mut current_vm, &vm_tx, my_gen, &mut generation).await;
+                                repo.invalidate_static_cache().await;
+                                fetch_when_active(&state, &repo, &mut current_vm, &vm_tx, &mut generation, &mut dirty, &mut fetched_range).await;
                             }
                         }
                         DaemonPresenceEvent::Disappeared => {
@@ -135,14 +147,18 @@ pub fn spawn_reports_flow(
                 }
                 signal = signal_rx.recv() => {
                     match signal {
-                        Some(FlowSignal::AppBlocked)
-                        | Some(FlowSignal::PolicyChanged)
-                        | Some(FlowSignal::DomainBlocked)
-                        | Some(FlowSignal::UsageUpdated) => {
+                        // Reports data carries no blocked state: these
+                        // signals must not trigger (or dirty) a fetch.
+                        Some(FlowSignal::AppBlocked) | Some(FlowSignal::DomainBlocked) => {}
+                        Some(FlowSignal::PolicyChanged) => {
                             if daemon_available {
-                                generation += 1;
-                                let my_gen = generation;
-                                do_full_fetch(&repo, &state, &mut current_vm, &vm_tx, my_gen, &mut generation).await;
+                                repo.invalidate_static_cache().await;
+                                fetch_when_active(&state, &repo, &mut current_vm, &vm_tx, &mut generation, &mut dirty, &mut fetched_range).await;
+                            }
+                        }
+                        Some(FlowSignal::UsageUpdated) => {
+                            if daemon_available {
+                                fetch_when_active(&state, &repo, &mut current_vm, &vm_tx, &mut generation, &mut dirty, &mut fetched_range).await;
                             }
                         }
                         Some(FlowSignal::SignalStreamEnded) => {
@@ -153,38 +169,73 @@ pub fn spawn_reports_flow(
                     }
                 }
                 Ok(_) = refresh_rx.recv() => {
-                                generation += 1;
-                                let my_gen = generation;
-                                do_full_fetch(&repo, &state, &mut current_vm, &vm_tx, my_gen, &mut generation).await;
+                    // Range change / activation catch-up / initial load.
+                    // Fetch only when stale, never loaded, or the
+                    // selected range changed since the last fetch.
+                    let range = *state.selected_range.read().await;
+                    if dirty
+                        || current_vm.data.is_none()
+                        || fetched_range != Some(range)
+                        || !Tab::Reports.is_active(&state.active_tab)
+                    {
+                        fetch_when_active(&state, &repo, &mut current_vm, &vm_tx, &mut generation, &mut dirty, &mut fetched_range).await;
+                    }
                 }
             };
         }
     });
 }
 
+/// Full-fetch reports when its screen is active (recording the fetched
+/// range and clearing `dirty` on an applied fetch); while hidden,
+/// mark `dirty` so the activation refresh performs one catch-up fetch.
+async fn fetch_when_active(
+    state: &FlowState,
+    repo: &ReportsRepo,
+    vm: &mut ReportsViewModel,
+    tx: &watch::Sender<Option<Arc<ReportsViewModel>>>,
+    generation: &mut u64,
+    dirty: &mut bool,
+    fetched_range: &mut Option<DateRange>,
+) {
+    if Tab::Reports.is_active(&state.active_tab) {
+        *generation += 1;
+        let my_gen = *generation;
+        if let Some(range) = do_full_fetch(repo, state, vm, tx, my_gen, generation).await {
+            *fetched_range = Some(range);
+            *dirty = false;
+        }
+    } else {
+        *dirty = true;
+    }
+}
+
 /// Fetch ALL reports data and update the ViewModel's raw data + derived state.
 ///
 /// Falls back to the last good state on error — the VM is never cleared.
+/// Returns the fetched range when applied, `None` on error/stale discard.
 async fn do_full_fetch(
     repo: &ReportsRepo,
     state: &FlowState,
     vm: &mut ReportsViewModel,
-    tx: &watch::Sender<Option<ReportsViewModel>>,
+    tx: &watch::Sender<Option<Arc<ReportsViewModel>>>,
     fetch_gen: u64,
     generation: &mut u64,
-) {
+) -> Option<DateRange> {
     let range = *state.selected_range.read().await;
     match repo.fetch_all(range).await {
         Ok(data) => {
             if fetch_gen != *generation {
-                return;
+                return None;
             }
             vm.data = Some(data);
             vm.recompute_derived(range);
-            let _ = tx.send(Some(vm.clone()));
+            let _ = tx.send(Some(Arc::new(vm.clone())));
+            Some(range)
         }
         Err(e) => {
             warn!("reports: fetch_all failed: {e}");
+            None
         }
     }
 }

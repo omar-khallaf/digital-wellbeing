@@ -5,11 +5,15 @@
 //! The `PoliciesViewModel` persists across updates (like a Compose ViewModel)
 //! and is patched in-place rather than rebuilt from a builder function.
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicU8;
+
 use futures::StreamExt;
 use tokio::sync::broadcast;
 use tokio::sync::watch;
 use tracing::{info, warn};
 
+use crate::app::Tab;
 use crate::dbus::DaemonPresenceEvent;
 use crate::policies::PoliciesViewModel;
 
@@ -32,9 +36,10 @@ pub fn spawn_policies_flow(
     repo: PoliciesRepo,
     uid: u32,
     is_admin: bool,
+    active_tab: Arc<AtomicU8>,
     mut presence_rx: broadcast::Receiver<DaemonPresenceEvent>,
     mut refresh_rx: broadcast::Receiver<()>,
-    vm_tx: watch::Sender<Option<PoliciesViewModel>>,
+    vm_tx: watch::Sender<Option<Arc<PoliciesViewModel>>>,
 ) {
     // uid-free daemon surface: caller identity comes from SO_PEERCRED.
     let _ = uid;
@@ -48,6 +53,9 @@ pub fn spawn_policies_flow(
             is_admin,
             ..Default::default()
         };
+        // Set when a fetch-triggering event arrives while the Policies
+        // screen is hidden; the activation refresh consumes it.
+        let mut dirty = false;
 
         info!("policies flow started");
 
@@ -84,9 +92,7 @@ pub fn spawn_policies_flow(
                             daemon_available = ok;
                             proxy_subscribed = false;
                             if ok {
-                                generation += 1;
-                                let my_gen = generation;
-                                do_full_fetch(&repo, &mut current_vm, &vm_tx, my_gen, &mut generation).await;
+                                fetch_when_active(&active_tab, &repo, &mut current_vm, &vm_tx, &mut generation, &mut dirty).await;
                             }
                         }
                         DaemonPresenceEvent::Disappeared => {
@@ -99,9 +105,7 @@ pub fn spawn_policies_flow(
                     match signal {
                         Some(FlowSignal::PolicyChanged) => {
                             if daemon_available {
-                                generation += 1;
-                                let my_gen = generation;
-                                do_full_fetch(&repo, &mut current_vm, &vm_tx, my_gen, &mut generation).await;
+                                fetch_when_active(&active_tab, &repo, &mut current_vm, &vm_tx, &mut generation, &mut dirty).await;
                             }
                         }
                         Some(FlowSignal::SignalStreamEnded) => {
@@ -112,36 +116,66 @@ pub fn spawn_policies_flow(
                     }
                 }
                 Ok(_) = refresh_rx.recv() => {
-                    generation += 1;
-                    let my_gen = generation;
-                    do_full_fetch(&repo, &mut current_vm, &vm_tx, my_gen, &mut generation).await;
+                    // Activation catch-up / initial load: fetch only
+                    // when stale or never loaded, only while active.
+                    if dirty
+                        || current_vm.data.is_none()
+                        || !Tab::Policies.is_active(&active_tab)
+                    {
+                        fetch_when_active(&active_tab, &repo, &mut current_vm, &vm_tx, &mut generation, &mut dirty).await;
+                    }
                 }
             };
         }
     });
 }
 
+/// Full-fetch policies when its screen is active (clearing `dirty`
+/// on an applied fetch); while hidden, mark `dirty` so the
+/// activation refresh performs one catch-up fetch.
+async fn fetch_when_active(
+    active_tab: &AtomicU8,
+    repo: &PoliciesRepo,
+    vm: &mut PoliciesViewModel,
+    tx: &watch::Sender<Option<Arc<PoliciesViewModel>>>,
+    generation: &mut u64,
+    dirty: &mut bool,
+) {
+    if Tab::Policies.is_active(active_tab) {
+        *generation += 1;
+        let my_gen = *generation;
+        if do_full_fetch(repo, vm, tx, my_gen, generation).await {
+            *dirty = false;
+        }
+    } else {
+        *dirty = true;
+    }
+}
+
 /// Fetch ALL policies data and update the ViewModel's raw data + derived state.
 ///
 /// Falls back to the last good state on error — the VM is never cleared.
+/// Returns `true` when the fetched data was applied to the VM.
 async fn do_full_fetch(
     repo: &PoliciesRepo,
     vm: &mut PoliciesViewModel,
-    tx: &watch::Sender<Option<PoliciesViewModel>>,
+    tx: &watch::Sender<Option<Arc<PoliciesViewModel>>>,
     fetch_gen: u64,
     generation: &mut u64,
-) {
+) -> bool {
     match repo.fetch_all().await {
         Ok(data) => {
             if fetch_gen != *generation {
-                return;
+                return false;
             }
             vm.data = Some(data);
             vm.recompute_derived();
-            let _ = tx.send(Some(vm.clone()));
+            let _ = tx.send(Some(Arc::new(vm.clone())));
+            true
         }
         Err(e) => {
             warn!("policies: fetch_all failed: {e}");
+            false
         }
     }
 }

@@ -29,6 +29,9 @@ pub struct Slice {
     /// slice carries none (render falls back to the theme palette).
     pub color_hsla: Option<Hsla>,
     pub percentage: f64,
+    /// Aggregated tail slice beyond the per-pie cap (label "Other");
+    /// rendered muted regardless of palette/hex color.
+    pub other: bool,
 }
 
 /// Column pitch (px per day) at large ranges: at or above this many days
@@ -142,7 +145,7 @@ impl<T: HasBarData + Clone + 'static> RenderOnce for DailyBarChart<T> {
 /// [`DailyBarChart`] as its own entity: kit chart hover notifies the
 /// painting view, so owning the chart here scopes hover repaints to this
 /// subtree instead of the whole App window. State is pushed from the
-/// VM sync path (`sync_list_delegates`).
+/// per-screen VM sync path (`sync_reports`).
 pub struct DailyBarChartView<T: HasBarData + Clone + 'static> {
     pub data: Vec<T>,
 }
@@ -179,14 +182,21 @@ impl PieChartPanel {
         }
     }
 
-    /// Resolve one slice color: the hex parsed once at build time when
-    /// the slice carries a valid one, otherwise the kit chart palette
-    /// by slice index. No string parsing happens here.
+    /// Resolve one slice color: muted for the aggregated "Other" slice,
+    /// else the hex parsed once at build time when the slice carries a
+    /// valid one, otherwise the kit chart palette by slice index. No
+    /// string parsing happens here.
     fn slice_colors(cx: &App, slices: &[Arc<Slice>]) -> Vec<Hsla> {
         slices
             .iter()
             .enumerate()
-            .map(|(i, s)| s.color_hsla.unwrap_or_else(|| theme::chart_color(cx, i)))
+            .map(|(i, s)| {
+                if s.other {
+                    theme::text_muted(cx)
+                } else {
+                    s.color_hsla.unwrap_or_else(|| theme::chart_color(cx, i))
+                }
+            })
             .collect()
     }
 }
@@ -208,28 +218,33 @@ impl RenderOnce for PieChartPanel {
         }
 
         let colors = Self::slice_colors(cx, &self.slices);
-        let chart_colors = colors.clone();
-        let chart_slices: std::rc::Rc<[Arc<Slice>]> = std::rc::Rc::from(self.slices.as_slice());
+        // Datum carries its resolved color so the kit color closure is
+        // O(1) per slice instead of a linear ptr_eq search (was O(n²)
+        // over unbounded slice counts).
+        let chart_slices: Vec<(Arc<Slice>, Hsla)> = self
+            .slices
+            .iter()
+            .cloned()
+            .zip(colors.iter().copied())
+            .collect();
         let chart = div()
             .h(px(230.0))
             .overflow_hidden()
             .child(
-                PieChart::new(chart_slices.to_vec())
+                PieChart::new(chart_slices)
                     .id(self.id)
                     .interactive(true)
                     .appear_key(self.id)
-                    .value(|s: &Arc<Slice>| s.percentage as f32)
-                    .color(move |s: &Arc<Slice>| {
-                        let ix = chart_slices
-                            .iter()
-                            .position(|a| Arc::ptr_eq(a, s))
-                            .unwrap_or(0);
-                        chart_colors[ix.min(chart_colors.len() - 1)]
-                    })
+                    .value(|s: &(Arc<Slice>, Hsla)| s.0.percentage as f32)
+                    .color(|s: &(Arc<Slice>, Hsla)| s.1)
                     .inner_radius(45.)
                     .outer_radius(80.)
-                    .label(|s: &Arc<Slice>| {
-                        SharedString::from(format!("{} {:.1}%", Self::slice_label(s), s.percentage))
+                    .label(|s: &(Arc<Slice>, Hsla)| {
+                        SharedString::from(format!(
+                            "{} {:.1}%",
+                            Self::slice_label(&s.0),
+                            s.0.percentage
+                        ))
                     }),
             )
             .into_any_element();

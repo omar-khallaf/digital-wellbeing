@@ -14,6 +14,7 @@
 //! 9. On daemon unavailable → each flow emits `None` → warning banner.
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicU8;
 
 use gpui::px;
 use gpui::*;
@@ -24,7 +25,7 @@ use tokio::sync::watch;
 use tracing::info;
 use wellbeing_core::DateRange;
 
-use wellbeing_gui::app::{App, AppState, RenderMode};
+use wellbeing_gui::app::{App, AppState, RenderMode, Tab, arc_payload_changed};
 use wellbeing_gui::dashboard::DashboardViewModel;
 use wellbeing_gui::dashboard::data::{
     DashboardRepo, FlowState as DashFlowState, spawn_dashboard_flow,
@@ -69,12 +70,16 @@ async fn main() {
 
     // 4. Shared state
     let selected_range = Arc::new(RwLock::new(DateRange::last_n_days(7)));
+    // Active screen (Tab::code): App writes on tab switch, flows read
+    // to defer fetches for hidden screens. Dashboard is the start tab.
+    let active_tab = Arc::new(AtomicU8::new(Tab::Dashboard.code()));
     let state = Arc::new(AppState {
         mode,
         uid,
         selected_range: selected_range.clone(),
         daemon_available: daemon_available.clone(),
         connection_status: connection_status.clone(),
+        active_tab: active_tab.clone(),
     });
 
     // Daemon presence → AppState connection status
@@ -106,17 +111,22 @@ async fn main() {
     let (pol_refresh_tx, pol_refresh_rx) = broadcast::channel::<()>(16);
     let (rep_refresh_tx, rep_refresh_rx) = broadcast::channel::<()>(16);
 
-    // 3 watch channels — latest-value, 1 slot each, never block
-    let (dash_vm_tx, dash_vm_rx) = watch::channel(None::<DashboardViewModel>);
-    let (pol_vm_tx, pol_vm_rx) = watch::channel(None::<PoliciesViewModel>);
-    let (rep_vm_tx, rep_vm_rx) = watch::channel(None::<ReportsViewModel>);
+    // 3 watch channels — latest-value, 1 slot each, never block.
+    // Payloads are `Arc<VM>`: receivers clone a refcount, compare by
+    // pointer identity, and hand the same Arc to the App entity.
+    let (dash_vm_tx, dash_vm_rx) = watch::channel(None::<Arc<DashboardViewModel>>);
+    let (pol_vm_tx, pol_vm_rx) = watch::channel(None::<Arc<PoliciesViewModel>>);
+    let (rep_vm_tx, rep_vm_rx) = watch::channel(None::<Arc<ReportsViewModel>>);
 
     // Spawn background flows (one per screen)
     let presence_rx1 = presence_rx.resubscribe();
     let presence_rx2 = presence_rx.resubscribe();
     let presence_rx3 = presence_rx.resubscribe();
 
-    let dash_flow_state = Arc::new(DashFlowState { uid });
+    let dash_flow_state = Arc::new(DashFlowState {
+        uid,
+        active_tab: active_tab.clone(),
+    });
     spawn_dashboard_flow(
         dash_repo,
         dash_flow_state,
@@ -129,6 +139,7 @@ async fn main() {
         policies_repo.clone(),
         uid,
         mode.is_admin(),
+        active_tab.clone(),
         presence_rx2,
         pol_refresh_rx,
         pol_vm_tx,
@@ -137,6 +148,7 @@ async fn main() {
     let rep_flow_state = Arc::new(RepFlowState {
         uid,
         selected_range: selected_range.clone(),
+        active_tab: active_tab.clone(),
     });
     spawn_reports_flow(
         reports_repo,
@@ -175,6 +187,7 @@ async fn main() {
                     a.set_policies_repo(policies_repo);
                     a.set_reports_refresh_tx(reports_refresh_tx);
                     a.set_pol_refresh_tx(pol_refresh_tx.clone());
+                    a.set_dash_refresh_tx(dash_refresh_tx.clone());
                     a
                 });
 
@@ -183,19 +196,24 @@ async fn main() {
                 // directly to the App entity.  No merge task, no bundling.
                 // .detach() means the tasks self-clean when the window closes.
 
-                // Dashboard receiver — skip no-op updates to prevent
-                // unnecessary UI churn and timer re-arming.
+                // Per-screen receivers: payloads are `Arc<VM>`, so the
+                // no-op gate is pointer identity (`Arc::ptr_eq`) instead
+                // of a deep VM equality walk + clone, and only the
+                // changed screen's lists sync. `borrow_and_update().clone()`
+                // on `Option<Arc<VM>>` is a refcount bump.
+
+                // Dashboard receiver.
                 let entity = app_view.clone();
                 let mut rx = dash_vm_rx.clone();
-                let mut prev_vm: Option<DashboardViewModel> = None;
+                let mut prev_vm: Option<Arc<DashboardViewModel>> = None;
                 cx.spawn(async move |cx| {
                     while tokio::task::unconstrained(rx.changed()).await.is_ok() {
                         let vm = rx.borrow_and_update().clone();
-                        if prev_vm.as_ref() != vm.as_ref() {
-                            prev_vm = vm;
+                        if arc_payload_changed(&prev_vm, &vm) {
+                            prev_vm = vm.clone();
                             entity.update(cx, |app, cx| {
-                                app.set_dashboard_vm(Some(Arc::new(prev_vm.clone().unwrap())));
-                                app.sync_list_delegates(cx);
+                                app.set_dashboard_vm(vm);
+                                app.sync_dashboard(cx);
                                 cx.notify();
                             });
                         }
@@ -203,18 +221,18 @@ async fn main() {
                 })
                 .detach();
 
-                // Policies receiver — skip no-op updates.
+                // Policies receiver.
                 let entity = app_view.clone();
                 let mut rx = pol_vm_rx.clone();
-                let mut prev_vm: Option<PoliciesViewModel> = None;
+                let mut prev_vm: Option<Arc<PoliciesViewModel>> = None;
                 cx.spawn(async move |cx| {
                     while tokio::task::unconstrained(rx.changed()).await.is_ok() {
                         let vm = rx.borrow_and_update().clone();
-                        if prev_vm.as_ref() != vm.as_ref() {
-                            prev_vm = vm;
+                        if arc_payload_changed(&prev_vm, &vm) {
+                            prev_vm = vm.clone();
                             entity.update(cx, |app, cx| {
-                                app.set_policies_vm(Some(prev_vm.clone().unwrap()));
-                                app.sync_list_delegates(cx);
+                                app.set_policies_vm(vm);
+                                app.sync_policies(cx);
                                 cx.notify();
                             });
                         }
@@ -222,18 +240,18 @@ async fn main() {
                 })
                 .detach();
 
-                // Reports receiver — skip no-op updates.
+                // Reports receiver.
                 let entity = app_view.clone();
                 let mut rx = rep_vm_rx.clone();
-                let mut prev_vm: Option<ReportsViewModel> = None;
+                let mut prev_vm: Option<Arc<ReportsViewModel>> = None;
                 cx.spawn(async move |cx| {
                     while tokio::task::unconstrained(rx.changed()).await.is_ok() {
                         let vm = rx.borrow_and_update().clone();
-                        if prev_vm.as_ref() != vm.as_ref() {
-                            prev_vm = vm;
+                        if arc_payload_changed(&prev_vm, &vm) {
+                            prev_vm = vm.clone();
                             entity.update(cx, |app, cx| {
-                                app.set_reports_vm(Some(Arc::new(prev_vm.clone().unwrap())));
-                                app.sync_list_delegates(cx);
+                                app.set_reports_vm(vm);
+                                app.sync_reports(cx);
                                 cx.notify();
                             });
                         }

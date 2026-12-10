@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use gpui::prelude::*;
 use gpui::px;
 use gpui::*;
@@ -39,7 +41,7 @@ impl RenderOnce for PolicyHeader {
                             this.policy_edit_id = None;
                             this.policy_edit =
                                 Some((PolicyTarget::Any, PolicyConfigForm::default()));
-                            if let Some(vm) = this.policies_vm.as_mut() {
+                            if let Some(vm) = this.policies_vm_mut() {
                                 vm.validation_errors.clear();
                             }
                             cx2.notify();
@@ -76,7 +78,7 @@ impl RenderOnce for PolicyListCard {
 
 /// Card showing all configured categories with their color swatches.
 pub struct CategoriesSection {
-    pub categories: Vec<wellbeing_core::Category>,
+    pub categories: Arc<[wellbeing_core::Category]>,
 }
 
 impl RenderOnce for CategoriesSection {

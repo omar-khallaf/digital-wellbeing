@@ -95,7 +95,7 @@ impl RenderOnce for ReportsContent {
 /// Editor sub-tree pre-computed in parent's `Render::render()` and passed as
 /// `Option<AnyElement>` slot to avoid re-entrant `entity.update()`.
 pub struct PoliciesContent {
-    pub vm: Option<policies::PoliciesViewModel>,
+    pub vm: Option<Arc<policies::PoliciesViewModel>>,
     pub pol_list: Option<Entity<ListState<PolListDelegate>>>,
     pub entity: Entity<App>,
     pub editor_slot: Option<AnyElement>,

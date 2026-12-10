@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use gpui::prelude::*;
 use gpui::*;
 use gpui_component::v_flex;
@@ -31,7 +33,7 @@ impl GuiApp {
         &self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
-        vm: &PoliciesViewModel,
+        vm: &Arc<PoliciesViewModel>,
         entity: Entity<Self>,
     ) -> AnyElement {
         let (target, target_label, form) = match &self.policy_edit {

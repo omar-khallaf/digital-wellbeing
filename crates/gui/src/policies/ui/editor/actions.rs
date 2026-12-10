@@ -80,7 +80,7 @@ impl RenderOnce for SaveDeleteButtons {
                                                     );
                                                 form.domain = pattern;
                                             }
-                                            if let Some(vm) = this.policies_vm.as_mut() {
+                                            if let Some(vm) = this.policies_vm_mut() {
                                                 vm.validation_errors.clear();
                                             }
                                         }
@@ -92,7 +92,7 @@ impl RenderOnce for SaveDeleteButtons {
                                             let message = format!(
                                                 "Invalid domain pattern \"{di}\": {reason}"
                                             );
-                                            if let Some(vm) = this.policies_vm.as_mut() {
+                                            if let Some(vm) = this.policies_vm_mut() {
                                                 vm.validation_errors = vec![message];
                                             }
                                             cx2.notify();
@@ -125,7 +125,8 @@ impl RenderOnce for SaveDeleteButtons {
                                                 };
                                                 vm.recompute_derived();
                                                 let _ = this2.update(cx3, |this3, cx4| {
-                                                    this3.policies_vm = Some(vm);
+                                                    this3.policies_vm =
+                                                        Some(std::sync::Arc::new(vm));
                                                     this3.policy_edit = None;
                                                     this3.policy_edit_id = None;
                                                     cx4.notify();
@@ -170,7 +171,7 @@ impl RenderOnce for SaveDeleteButtons {
                                             };
                                             vm.recompute_derived();
                                             let _ = this2.update(cx3, |this3, cx4| {
-                                                this3.policies_vm = Some(vm);
+                                                this3.policies_vm = Some(std::sync::Arc::new(vm));
                                                 this3.policy_edit = None;
                                                 this3.policy_edit_id = None;
                                                 cx4.notify();

@@ -36,7 +36,7 @@ impl ReportsViewModel {
     /// ORDER BY total_millis DESC in SQL via the generated `total_millis`
     /// column) — no GUI-side sorting or aggregation needed.
     pub fn recompute_derived(&mut self, range: DateRange) {
-        let Some(ref data) = self.data else {
+        let Some(ref mut data) = self.data else {
             self.bar_chart.clear();
             self.day_timelines.clear();
             self.app_list.clear();
@@ -174,7 +174,7 @@ impl ReportsViewModel {
             .map(|ac| (ac.app_class.to_string(), ac.display_name.clone()))
             .collect();
         let day_timelines = build_stacked_timelines(
-            &data.day_events,
+            &mut data.day_events,
             range,
             &app_names,
             Utc::now(),
@@ -211,34 +211,48 @@ impl HasBarData for DailyBar {
     }
 }
 
-/// Build one [`DayTimeline`] per day in `range`, ascending. Events are
-/// split by UTC day in Rust; each day is seeded by the trailing open
-/// Focus of the previous day (chained), starting from the pre-range seed.
+/// Build one [`DayTimeline`] per day in `range`, ascending, in a single
+/// pass over `events`. The daemon's `get_day_events` query orders by
+/// `timestamp ASC`, so a forward cursor partitions events into per-day
+/// slices without per-day filtering or cloning (`build_day_timeline`
+/// already assumed this ordering). Each day is seeded by the trailing
+/// open Focus of the previous day (chained), starting from the
+/// pre-range seed.
 pub fn build_stacked_timelines(
-    events: &[DayEventRow],
+    events: &mut [DayEventRow],
     range: DateRange,
     app_names: &HashMap<String, String>,
     now: DateTime<Utc>,
     seed: Option<(i64, AppClass)>,
 ) -> Vec<Arc<DayTimeline>> {
-    let mut timelines = Vec::new();
+    #[cfg(debug_assertions)]
+    debug_assert!(
+        events.windows(2).all(|w| w[0].timestamp <= w[1].timestamp),
+        "day_events must be pre-sorted by timestamp ASC"
+    );
+    let day_count = (range.end - range.start).num_days().max(0) as usize + 1;
+    let mut timelines = Vec::with_capacity(day_count);
     let mut current_seed = seed;
+    let mut cursor = 0usize;
     let mut day = range.start;
     while day <= range.end {
         let (day_start_ms, day_end_ms) = crate::dashboard::day_bounds_ms(day);
-        let mut day_events: Vec<DayEventRow> = events
-            .iter()
-            .filter(|e| e.timestamp >= day_start_ms && e.timestamp < day_end_ms)
-            .cloned()
-            .collect();
+        while cursor < events.len() && events[cursor].timestamp < day_start_ms {
+            cursor += 1;
+        }
+        let start = cursor;
+        while cursor < events.len() && events[cursor].timestamp < day_end_ms {
+            cursor += 1;
+        }
+        let slice = &mut events[start..cursor];
         timelines.push(Arc::new(build_day_timeline(
-            &mut day_events,
+            slice,
             day,
             app_names,
             now,
             current_seed.clone(),
         )));
-        current_seed = crate::dashboard::trailing_open_focus(&day_events, &current_seed);
+        current_seed = crate::dashboard::trailing_open_focus(&events[start..cursor], &current_seed);
         day = day + chrono::Days::new(1);
     }
     timelines
@@ -275,7 +289,7 @@ mod tests {
         let d1 = NaiveDate::from_ymd_opt(2026, 12, 8).unwrap();
         let d2 = NaiveDate::from_ymd_opt(2026, 12, 9).unwrap();
         let names = HashMap::new();
-        let events = vec![
+        let mut events = vec![
             row(ms(d1, 23), EventType::Focus, "kitty"),
             row(ms(d2, 1), EventType::Unfocus, "kitty"),
             row(ms(d2, 2), EventType::Focus, "firefox"),
@@ -284,7 +298,7 @@ mod tests {
         let range = DateRange { start: d1, end: d2 };
         let now = DateTime::from_timestamp_millis(ms(d2, 4) + 1).unwrap();
 
-        let timelines = build_stacked_timelines(&events, range, &names, now, None);
+        let timelines = build_stacked_timelines(&mut events, range, &names, now, None);
 
         assert_eq!(timelines.len(), 2);
         assert_eq!(timelines[0].date, d1);
@@ -292,6 +306,41 @@ mod tests {
         // Day 2 opens with the seeded kitty block clipped to midnight.
         assert_eq!(timelines[1].blocks[0].app_class, "kitty");
         assert_eq!(timelines[1].blocks[0].start.timestamp_millis(), ms(d2, 0));
+    }
+
+    // Given a three-day range with a pre-range event, an empty middle day,
+    // and a range-end event
+    // When timelines are stacked
+    // Then pre-range events are excluded, the empty day still carries the
+    // chained open seed, and the final day closes it.
+    #[test]
+    fn stacked_timelines_exclude_out_of_range_and_chain_through_empty_day() {
+        let d1 = NaiveDate::from_ymd_opt(2026, 12, 8).unwrap();
+        let d3 = d1 + chrono::Days::new(2);
+        let names = HashMap::new();
+        let mut events = vec![
+            row(ms(d1, 0) - 3_600_000, EventType::Focus, "stale"),
+            row(ms(d1, 23), EventType::Focus, "kitty"),
+            row(ms(d3, 2), EventType::Unfocus, "kitty"),
+        ];
+        let range = DateRange { start: d1, end: d3 };
+        let now = DateTime::from_timestamp_millis(ms(d3, 4)).unwrap();
+
+        let timelines = build_stacked_timelines(&mut events, range, &names, now, None);
+
+        assert_eq!(timelines.len(), 3);
+        // Pre-range event never renders; day 1 opens only at the kitty focus.
+        assert!(timelines[0].blocks.iter().all(|b| b.app_class != "stale"));
+        // Empty middle day carries the chained seed as an open block.
+        assert_eq!(timelines[1].blocks.len(), 1);
+        assert_eq!(timelines[1].blocks[0].app_class, "kitty");
+        assert!(timelines[1].blocks[0].end.is_none());
+        // Day 3 closes the seeded interval at the unfocus.
+        assert_eq!(timelines[2].blocks[0].app_class, "kitty");
+        assert_eq!(
+            timelines[2].blocks[0].end.unwrap().timestamp_millis(),
+            ms(d3, 2)
+        );
     }
 
     // Given an empty range day
@@ -306,7 +355,7 @@ mod tests {
         };
         let now = DateTime::from_timestamp_millis(ms(d1, 4)).unwrap();
 
-        let timelines = build_stacked_timelines(&[], range, &HashMap::new(), now, None);
+        let timelines = build_stacked_timelines(&mut [], range, &HashMap::new(), now, None);
 
         assert_eq!(timelines.len(), 3);
         assert!(timelines.iter().all(|t| t.blocks.is_empty()));
