@@ -6,7 +6,7 @@
 
 use wellbeing_core::{
     AppClass, AppUsageSummary, Category, CategoryUsageSummary, DateTotal, DayEventRow,
-    TitleUsageSummary, Uid,
+    DomainPattern, DomainUsageSummary, TitleUsageSummary, Uid,
 };
 
 use crate::store::DbPool;
@@ -40,6 +40,25 @@ impl ReportsRepo {
             .into_iter()
             .map(|r| AppUsageSummary {
                 app_class: AppClass::new(&r.0).unwrap_or_else(|_| AppClass::new("?").unwrap()),
+                total_millis: r.1,
+            })
+            .collect())
+    }
+
+    /// Get per-domain usage aggregated across a date range, sorted by total DESC.
+    pub async fn get_domain_usage_summary(
+        &self,
+        start_date: &str,
+        end_date: &str,
+        uid: u32,
+    ) -> anyhow::Result<Vec<DomainUsageSummary>> {
+        let conn = self.pool.client().await?;
+        let rows = reads::domain_usage_summary(&conn, start_date, end_date, uid).await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| DomainUsageSummary {
+                domain: DomainPattern::new(&r.0)
+                    .unwrap_or_else(|_| DomainPattern::new("unknown").unwrap()),
                 total_millis: r.1,
             })
             .collect())

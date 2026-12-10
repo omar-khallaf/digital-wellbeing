@@ -17,6 +17,8 @@ pub enum BlockReason {
     CategoryTimeLimit = 1,
     AppBlock = 2,
     CategoryBlock = 3,
+    DomainBlock = 4,
+    DomainTimeLimit = 5,
 }
 
 impl From<BlockReason> for u8 {
@@ -34,6 +36,8 @@ impl TryFrom<u8> for BlockReason {
             1 => Ok(BlockReason::CategoryTimeLimit),
             2 => Ok(BlockReason::AppBlock),
             3 => Ok(BlockReason::CategoryBlock),
+            4 => Ok(BlockReason::DomainBlock),
+            5 => Ok(BlockReason::DomainTimeLimit),
             _ => Err("unknown BlockReason discriminant"),
         }
     }
@@ -142,7 +146,7 @@ mod tests {
         let entry = BlockedDomainEntry {
             domain: DomainPattern::new("reddit.com").unwrap(),
             policy_id: PolicyId(42),
-            reason: BlockReason::CategoryBlock,
+            reason: BlockReason::DomainBlock,
             blocked_since: 1_700_000_000,
         };
         // When serialized over the D-Bus wire types.
@@ -166,7 +170,7 @@ mod tests {
             uid: Uid(1000),
             domain: DomainPattern::new("reddit.com").unwrap(),
             blocked: true,
-            reason: BlockReason::CategoryBlock,
+            reason: BlockReason::DomainBlock,
         };
         assert_eq!(sig.signature().to_string(), "(usby)");
     }
@@ -177,7 +181,7 @@ mod tests {
             uid: Uid(1000),
             domain: DomainPattern::new("reddit.com").unwrap(),
             blocked: true,
-            reason: BlockReason::CategoryBlock,
+            reason: BlockReason::DomainBlock,
         };
         let val: Value<'_> = sig.clone().into();
         let decoded: DomainBlockedSignal = val.try_into().expect("DomainBlockedSignal from Value");

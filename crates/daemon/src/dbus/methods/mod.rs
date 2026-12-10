@@ -11,13 +11,13 @@ mod query_handlers;
 
 use wellbeing_core::{
     AppCategoryRow, AppClass, AppUsageSummary, BlockedAppEntry, BlockedDomainEntry, Category,
-    CategoryUsageSummary, DateTotal, DayEventRow, PluginInstanceId, PolicyData, PolicyInput,
-    TitleUsageSummary, Uid,
+    CategoryUsageSummary, DateTotal, DayEventRow, DomainUsageSummary, PluginInstanceId, PolicyData,
+    PolicyInput, TitleUsageSummary, Uid,
 };
 use zbus::fdo;
 use zbus::interface;
 
-use crate::platform::linux::ManagerProxy;
+use crate::platform::linux::{BridgeManagerProxy, ManagerProxy};
 
 use super::controller::DaemonInterface;
 use super::core::{authenticate, require_root};
@@ -186,7 +186,43 @@ impl DaemonInterface {
             .to_owned();
         let uid = authenticate(conn, header).await?;
         let instance = PluginInstanceId::new(&sender_str);
-        self.bridge_registry.write().await.register(instance, uid);
+
+        let builder = BridgeManagerProxy::builder(conn)
+            .destination(sender_str)
+            .map_err(|_| fdo::Error::Failed("bridge proxy creation failed".into()))?;
+        let proxy = builder
+            .build()
+            .await
+            .map_err(|_| fdo::Error::Failed("bridge proxy build failed".into()))?;
+
+        let instance_clone = instance.clone();
+        {
+            let mut reg = self.bridge_registry.write().await;
+            reg.register(instance, uid, proxy);
+        }
+
+        // Forward in a spawned task (same pattern as register_plugin):
+        // inline forwarding would block the RegisterBridge reply.
+        let ev_rx = {
+            let reg = self.bridge_registry.read().await;
+            reg.subscribe_domain_events(&instance_clone, &self.tokio_handle)
+        };
+
+        if let Some(ev_rx) = ev_rx {
+            let ev_tx = self.event_tx.clone();
+            let handle = self.tokio_handle.clone();
+            let registry = self.bridge_registry.clone();
+            let cleanup_instance = instance_clone.clone();
+            plugin_handlers::spawn_event_forwarder_with_cleanup(
+                handle,
+                ev_rx,
+                ev_tx,
+                move || async move {
+                    registry.write().await.unregister(&cleanup_instance);
+                },
+            );
+        }
+
         Ok(())
     }
 
@@ -268,6 +304,36 @@ impl DaemonInterface {
         require_root(caller)?;
         self.reports_repo
             .get_app_usage_summary(&start_date, &end_date, uid)
+            .await
+            .map_err(|e| query_handlers::map_err(e, "query failed"))
+    }
+
+    async fn get_domain_usage_range(
+        &self,
+        start_date: String,
+        end_date: String,
+        #[zbus(connection)] conn: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> fdo::Result<Vec<DomainUsageSummary>> {
+        let caller = authenticate(conn, header).await?;
+        self.reports_repo
+            .get_domain_usage_summary(&start_date, &end_date, caller.0)
+            .await
+            .map_err(|e| query_handlers::map_err(e, "query failed"))
+    }
+
+    async fn get_domain_usage_range_for_user(
+        &self,
+        start_date: String,
+        end_date: String,
+        uid: u32,
+        #[zbus(connection)] conn: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> fdo::Result<Vec<DomainUsageSummary>> {
+        let caller = authenticate(conn, header).await?;
+        require_root(caller)?;
+        self.reports_repo
+            .get_domain_usage_summary(&start_date, &end_date, uid)
             .await
             .map_err(|e| query_handlers::map_err(e, "query failed"))
     }

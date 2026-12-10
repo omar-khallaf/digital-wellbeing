@@ -95,18 +95,19 @@ pub fn evaluate(
 mod tests {
     use super::*;
     use crate::policy::domain::{Effect, Policy, PolicyTarget};
-    use wellbeing_core::{AppClass, Category, PolicyId, TimeWindow};
+    use wellbeing_core::{AppClass, Category, DomainPattern, PolicyId, TimeWindow};
 
     fn target_matches(
         target: &PolicyTarget,
         app_class: &AppClass,
         category_names: &[Category],
+        domain: &DomainPattern,
     ) -> bool {
         match target {
             PolicyTarget::Any => true,
             PolicyTarget::App(t) => t == app_class,
             PolicyTarget::Category(cat) => category_names.contains(cat),
-            PolicyTarget::Domain(_) => false, // DNS-level — excluded from app evaluation
+            PolicyTarget::Domain(pattern) => pattern.matches(domain),
         }
     }
 
@@ -227,27 +228,47 @@ mod tests {
         let app = AppClass::new("firefox").unwrap();
         let cat_a = Category::Social;
         let cat_b = Category::Entertainment;
+        let domain = DomainPattern::new("www.youtube.com").unwrap();
 
         assert!(target_matches(
             &PolicyTarget::App(app.clone()),
             &app,
-            std::slice::from_ref(&cat_a)
+            std::slice::from_ref(&cat_a),
+            &domain
         ));
         assert!(!target_matches(
             &PolicyTarget::App(AppClass::new("code").unwrap()),
             &app,
-            std::slice::from_ref(&cat_a)
+            std::slice::from_ref(&cat_a),
+            &domain
         ));
         assert!(target_matches(
             &PolicyTarget::Category(cat_a),
             &app,
-            &[cat_a, cat_b]
+            &[cat_a, cat_b],
+            &domain
         ));
         assert!(!target_matches(
             &PolicyTarget::Category(Category::Productivity),
             &app,
-            &[cat_a, cat_b]
+            &[cat_a, cat_b],
+            &domain
         ));
-        assert!(target_matches(&PolicyTarget::Any, &app, &[]));
+        assert!(target_matches(&PolicyTarget::Any, &app, &[], &domain));
+        // Domain arm uses real suffix matching against the focused domain.
+        let pattern = DomainPattern::new("youtube.com").unwrap();
+        assert!(target_matches(
+            &PolicyTarget::Domain(pattern),
+            &app,
+            &[],
+            &domain
+        ));
+        let other = DomainPattern::new("xyoutube.com").unwrap();
+        assert!(!target_matches(
+            &PolicyTarget::Domain(DomainPattern::new("youtube.com").unwrap()),
+            &app,
+            &[],
+            &other
+        ));
     }
 }

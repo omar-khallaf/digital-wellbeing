@@ -29,11 +29,19 @@ impl From<PolicyTableRow> for Policy {
         let category = row.category.and_then(|v| Category::try_from(v).ok());
 
         let target = match TargetType::try_from(row.target_type).unwrap_or(TargetType::Any) {
+            // App rows carry only app_id here (no class string), and the DAO
+            // pre-filters by app, so the evaluation target stays Any.
             TargetType::App => PolicyTarget::Any,
             TargetType::Category => {
                 PolicyTarget::Category(category.unwrap_or(Category::Uncategorized))
             }
-            TargetType::Domain => PolicyTarget::Any,
+            TargetType::Domain => {
+                let raw = row.domain_pattern.clone().unwrap_or_default();
+                PolicyTarget::Domain(
+                    DomainPattern::new(&raw)
+                        .unwrap_or_else(|_| DomainPattern::new("unknown").unwrap()),
+                )
+            }
             TargetType::Any => PolicyTarget::Any,
         };
 
@@ -53,18 +61,19 @@ impl From<PolicyTableRow> for Policy {
 
 impl From<Policy> for PolicyData {
     fn from(p: Policy) -> Self {
+        let placeholder_domain = || DomainPattern::new("unknown").unwrap();
         let (target_type, app_class, category_name, domain_pattern) = match p.target {
             PolicyTarget::App(ref a) => (
                 TargetType::App,
                 a.clone(),
                 String::new(),
-                DomainPattern::new("?").unwrap(),
+                placeholder_domain(),
             ),
             PolicyTarget::Category(cat) => (
                 TargetType::Category,
                 AppClass::new("?").unwrap(),
                 cat.to_string(), // Use Display impl (enum → "Productivity", etc.)
-                DomainPattern::new("?").unwrap(),
+                placeholder_domain(),
             ),
             PolicyTarget::Domain(ref d) => (
                 TargetType::Domain,
@@ -76,7 +85,7 @@ impl From<Policy> for PolicyData {
                 TargetType::Any,
                 AppClass::new("?").unwrap(),
                 String::new(),
-                DomainPattern::new("?").unwrap(),
+                placeholder_domain(),
             ),
         };
 

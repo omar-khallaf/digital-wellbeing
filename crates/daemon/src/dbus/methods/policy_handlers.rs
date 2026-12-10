@@ -152,7 +152,7 @@ mod tests {
             target_type: TargetType::Any,
             app_class: AppClass::new("_").unwrap(),
             category_name: String::new(),
-            domain_pattern: DomainPattern::new("_").unwrap(),
+            domain_pattern: DomainPattern::new("unknown").unwrap(),
             priority: 100,
             time_limit_minutes: 0,
             schedule_json: "[]".into(),
@@ -162,7 +162,7 @@ mod tests {
     #[tokio::test]
     async fn create_persists_resolved_owner_and_creator_then_for_user_verify_matches_owner() {
         // Given a repo backed by a real temp database (enforcer test setup).
-        let (_tmp, _pool, actor, _rx) = crate::blocking::test_support::setup().await;
+        let (_tmp, _pool, actor, _rx, _blocked) = crate::blocking::test_support::setup().await;
         let repo = &actor.policy_repo;
 
         // When root creates a policy owned by uid 1000.

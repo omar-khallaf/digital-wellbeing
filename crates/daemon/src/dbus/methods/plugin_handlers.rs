@@ -14,6 +14,20 @@ pub fn spawn_event_forwarder(
     ev_rx: tokio::sync::mpsc::Receiver<PlatformEvent>,
     ev_tx: tokio::sync::mpsc::UnboundedSender<PlatformEvent>,
 ) {
+    spawn_event_forwarder_with_cleanup(handle, ev_rx, ev_tx, || async {});
+}
+
+/// Like [`spawn_event_forwarder`], running `on_end` once forwarding stops
+/// (used to drop the bridge registry entry when its stream closes).
+pub fn spawn_event_forwarder_with_cleanup<F, Fut>(
+    handle: tokio::runtime::Handle,
+    ev_rx: tokio::sync::mpsc::Receiver<PlatformEvent>,
+    ev_tx: tokio::sync::mpsc::UnboundedSender<PlatformEvent>,
+    on_end: F,
+) where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
     handle.spawn(async move {
         use futures::StreamExt;
         let mut stream = tokio_stream::wrappers::ReceiverStream::new(ev_rx);
@@ -22,5 +36,6 @@ pub fn spawn_event_forwarder(
                 break;
             }
         }
+        on_end().await;
     });
 }

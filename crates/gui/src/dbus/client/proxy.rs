@@ -45,6 +45,20 @@ pub trait Daemon {
         uid: u32,
     ) -> zbus::Result<Vec<AppUsageSummary>>;
 
+    /// Pre-aggregated per-domain totals across a date range, sorted by
+    /// total_millis DESC by the SQL query — no GUI-side sorting needed.
+    async fn get_domain_usage_range(
+        &self,
+        start_date: &str,
+        end_date: &str,
+    ) -> zbus::Result<Vec<DomainUsageSummary>>;
+    async fn get_domain_usage_range_for_user(
+        &self,
+        start_date: &str,
+        end_date: &str,
+        uid: u32,
+    ) -> zbus::Result<Vec<DomainUsageSummary>>;
+
     /// Pre-aggregated per-title totals across a date range, sorted by
     /// total_millis DESC by the SQL query — no GUI-side sorting needed.
     async fn get_title_usage_summary(

@@ -59,6 +59,18 @@ pub mod daily_usage_by_title {
     pub const TOTAL_MILLIS: &str = "total_millis";
 }
 
+// ── daily_usage_by_domain ──────────────────────────────────────────────────
+
+pub mod daily_usage_by_domain {
+    pub const TABLE: &str = "daily_usage_by_domain";
+    pub const DATE: &str = "date";
+    pub const USER_ID: &str = "user_id";
+    pub const DOMAIN: &str = "domain";
+    pub const CLOSED_MILLIS: &str = "closed_millis";
+    pub const OPEN_MILLIS: &str = "open_millis";
+    pub const TOTAL_MILLIS: &str = "total_millis";
+}
+
 // ── policies ───────────────────────────────────────────────────────────────
 
 pub mod policies {
@@ -71,6 +83,7 @@ pub mod policies {
     pub const APP_ID: &str = "app_id";
     pub const CATEGORY: &str = "category";
     pub const DOMAIN_PATTERN: &str = "domain_pattern";
+    pub const DOMAIN_PATTERN_REV: &str = "domain_pattern_rev";
     pub const TIME_LIMIT_MINUTES: &str = "time_limit_minutes";
     pub const USER_ID: &str = "user_id";
     pub const CREATED_BY: &str = "created_by";

@@ -1,6 +1,6 @@
 //! Policy row structs — plain Rust types, no diesel derives.
 
-/// Row type for the `policies` table (11 columns).
+/// Row type for the `policies` table (12 columns).
 ///
 /// `category` stores the integer discriminant of the `Category` enum
 /// (0=Productivity…6=Uncategorized) or `None` when target_type is not Category.
@@ -14,6 +14,7 @@ pub(crate) struct PolicyTableRow {
     pub(crate) app_id: Option<i32>,
     pub(crate) category: Option<i32>,
     pub(crate) domain_pattern: Option<String>,
+    pub(crate) domain_pattern_rev: Option<String>,
     pub(crate) time_limit_minutes: Option<i32>,
     pub(crate) user_id: i32,
     pub(crate) created_by: i32,

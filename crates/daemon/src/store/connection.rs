@@ -52,6 +52,9 @@ impl StoreBuilder {
         // Run migrations
         crate::store::migrations::run_migrations(&conn).await?;
 
+        // Populate reversed-domain values for rows predating the column.
+        crate::store::migrations::backfill_domain_pattern_revs(&conn).await?;
+
         Ok(pool)
     }
 }

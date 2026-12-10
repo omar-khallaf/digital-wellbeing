@@ -303,23 +303,86 @@ impl AsRef<str> for PluginInstanceId {
 
 /// Domain pattern for domain-targeted policies.
 ///
-/// Supports exact match (`"reddit.com"`), subdomain wildcard (`"*.reddit.com"`),
-/// suffix match (`".reddit.com"`), and regex (`"/regex/"`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Type, Value)]
+/// Suffix semantics: `youtube.com` matches `youtube.com` and
+/// `www.youtube.com`, but not `xyoutube.com`. No regex support.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Type, Value)]
 #[zvariant(signature = "s")]
 pub struct DomainPattern(String);
 
+/// Deserialization delegates to [`DomainPattern::new`] so unvalidated
+/// strings can never construct an invalid pattern past the boundary.
+impl<'de> Deserialize<'de> for DomainPattern {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        DomainPattern::new(&raw).map_err(de::Error::custom)
+    }
+}
+
+/// Characters forbidden in a normalized domain pattern.
+const DOMAIN_FORBIDDEN: &[char] = &[
+    '/', ':', '*', '?', '#', '[', ']', '@', '!', '$', '&', '\'', '(', ')', '+', ',', ';', '=', '^',
+    '_', '~', '%',
+];
+
+/// Trim, lowercase, and strip one leading `*.` or `.` plus one trailing `.`.
+fn normalize_domain(s: &str) -> String {
+    let lowered = s.trim().to_lowercase();
+    let stripped = lowered.strip_prefix("*.").unwrap_or(&lowered);
+    let stripped = stripped.strip_prefix('.').unwrap_or(stripped);
+    stripped.strip_suffix('.').unwrap_or(stripped).to_string()
+}
+
+/// Reject empty results, whitespace/forbidden chars, and empty labels.
+fn validate_domain(normalized: &str) -> Result<(), Error> {
+    if normalized.is_empty() {
+        return Err(Error::InvalidArgument("DomainPattern cannot be empty"));
+    }
+    if normalized
+        .chars()
+        .any(|c| c.is_whitespace() || DOMAIN_FORBIDDEN.contains(&c))
+    {
+        return Err(Error::InvalidArgument(
+            "DomainPattern contains forbidden characters",
+        ));
+    }
+    if normalized.split('.').any(|label| label.is_empty()) {
+        return Err(Error::InvalidArgument(
+            "DomainPattern contains an empty label",
+        ));
+    }
+    Ok(())
+}
+
 impl DomainPattern {
-    /// Validate and construct. Rejects empty strings.
+    /// Validate and construct, normalizing case and wildcard/dot prefixes.
     pub fn new(s: &str) -> Result<Self, Error> {
-        if s.is_empty() {
-            return Err(Error::InvalidArgument("DomainPattern cannot be empty"));
-        }
-        Ok(Self(s.to_string()))
+        let normalized = normalize_domain(s);
+        validate_domain(&normalized)?;
+        Ok(Self(normalized))
     }
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// Whether `other` equals this pattern or is a subdomain of it.
+    pub fn matches(&self, other: &DomainPattern) -> bool {
+        if other.0 == self.0 {
+            return true;
+        }
+        let suffix_start = other.0.len().checked_sub(self.0.len() + 1);
+        match suffix_start {
+            Some(idx) => other.0.as_bytes()[idx] == b'.' && other.0.ends_with(self.0.as_str()),
+            None => false,
+        }
+    }
+
+    /// Labels in reverse order, dot-joined (e.g. `com.youtube.www`).
+    pub fn reversed(&self) -> String {
+        self.0.split('.').rev().collect::<Vec<_>>().join(".")
     }
 }
 
@@ -336,3 +399,79 @@ impl std::fmt::Display for DomainPattern {
 }
 
 use crate::error::Error;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pat(s: &str) -> DomainPattern {
+        DomainPattern::new(s).unwrap()
+    }
+
+    #[test]
+    fn domain_pattern_normalizes_case_and_wildcard_prefixes() {
+        // Given-When-Then: canonical inputs normalize to the bare lowercase host.
+        assert_eq!(pat("youtube.com").as_str(), "youtube.com");
+        assert_eq!(pat("YouTube.COM").as_str(), "youtube.com");
+        assert_eq!(pat("*.youtube.com").as_str(), "youtube.com");
+        assert_eq!(pat(".youtube.com").as_str(), "youtube.com");
+        assert_eq!(pat("  youtube.com  ").as_str(), "youtube.com");
+        assert_eq!(pat("youtube.com.").as_str(), "youtube.com");
+        assert_eq!(pat("*.www.YouTube.com.").as_str(), "www.youtube.com");
+    }
+
+    #[test]
+    fn domain_pattern_rejects_invalid_inputs() {
+        // Given each forbidden shape, When constructed, Then it is rejected.
+        for bad in [
+            "",
+            "   ",
+            "you tube.com",
+            "youtube.com/path",
+            "youtube.com:8080",
+            "you*.com",
+            "a..b.com",
+            ".",
+            "*.",
+            "youtube..com",
+            "..youtube.com",
+            "youtube.com..",
+            "exa mple.com",
+            "a_b.com",
+            "a?b.com",
+            "a#b.com",
+            "a%b.com",
+            "_",
+            "?",
+        ] {
+            assert!(
+                DomainPattern::new(bad).is_err(),
+                "expected rejection: {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn domain_pattern_matches_exact_and_subdomain_only() {
+        // Given pattern youtube.com, When matched, Then exact + subdomains pass.
+        let pattern = pat("youtube.com");
+        assert!(pattern.matches(&pat("youtube.com")));
+        assert!(pattern.matches(&pat("www.youtube.com")));
+        assert!(pattern.matches(&pat("a.b.youtube.com")));
+        assert!(!pattern.matches(&pat("xyoutube.com")));
+        assert!(!pattern.matches(&pat("youtube.co")));
+        assert!(!pattern.matches(&pat("youtube.com.evil.com")));
+        assert!(!pattern.matches(&pat("notyoutube.com")));
+        // Multibyte labels must not panic on byte-boundary arithmetic.
+        let cafe = pat("café.com");
+        assert!(cafe.matches(&pat("www.café.com")));
+        assert!(!cafe.matches(&pat("xcafé.com")));
+    }
+
+    #[test]
+    fn domain_pattern_reversed_reverses_labels() {
+        assert_eq!(pat("www.youtube.com").reversed(), "com.youtube.www");
+        assert_eq!(pat("youtube.com").reversed(), "com.youtube");
+        assert_eq!(pat("localhost").reversed(), "localhost");
+    }
+}

@@ -13,7 +13,12 @@ use crate::store::DbPool;
 use crate::store::daos::apps::AppsDao;
 use crate::store::daos::categories::CategoryDao;
 use crate::store::daos::daily_usage::deltas;
-use crate::store::daos::daily_usage::reads::get_today_app_usage;
+use crate::store::daos::daily_usage::reads::{
+    get_today_app_usage, get_today_domain_usage as get_today_domain_usage_dao,
+};
+use crate::store::daos::daily_usage::upserts::{
+    ClosedDomainItem, batch_upsert_closed_domains as batch_upsert_closed_domains_dao,
+};
 use crate::store::daos::events::EventDao;
 
 /// Repository for blocking-feature persistence operations.
@@ -49,6 +54,26 @@ impl BlockingRepo {
     pub async fn get_today_usage(&self, app_id: i32, uid: Uid, today: &str) -> anyhow::Result<i64> {
         let conn = self.pool.client().await?;
         get_today_app_usage(&conn, app_id, uid, today).await
+    }
+
+    /// Get today's total usage (closed + open) for a specific domain.
+    pub async fn get_today_domain_usage(
+        &self,
+        uid: Uid,
+        domain: &str,
+        today: &str,
+    ) -> anyhow::Result<i64> {
+        let conn = self.pool.client().await?;
+        get_today_domain_usage_dao(&conn, uid, domain, today).await
+    }
+
+    /// Batch-add elapsed closed millis per `(date, uid, domain)`.
+    pub async fn batch_upsert_closed_domains(
+        &self,
+        items: &[ClosedDomainItem],
+    ) -> anyhow::Result<()> {
+        let conn = self.pool.client().await?;
+        batch_upsert_closed_domains_dao(&conn, items).await
     }
 
     /// UIDs whose latest non-ignored event is a Focus (open interval).

@@ -10,6 +10,14 @@ pub struct AppUsageSummary {
     pub total_millis: i64,
 }
 
+/// Aggregated per-domain usage across a date range — one row per domain.
+/// Returned pre-sorted by `total_millis` DESC from the daemon.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+pub struct DomainUsageSummary {
+    pub domain: DomainPattern,
+    pub total_millis: i64,
+}
+
 /// Aggregated per-title usage across a date range — one row per (app, title).
 /// Returned pre-sorted by `total_millis` DESC from the daemon.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]

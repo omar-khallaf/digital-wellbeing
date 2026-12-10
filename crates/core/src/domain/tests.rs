@@ -81,6 +81,19 @@ fn block_reason_roundtrips_as_u8() {
     assert_eq!(decoded, BlockReason::AppTimeLimit);
 }
 
+#[test]
+fn block_reason_domain_variants_appended_after_existing() {
+    // Given the pre-existing discriminants 0..=3, When domain variants are
+    // appended, Then wire values 4/5 round-trip and 0..=3 are unchanged.
+    assert_eq!(u8::from(BlockReason::DomainBlock), 4);
+    assert_eq!(u8::from(BlockReason::DomainTimeLimit), 5);
+    assert_eq!(BlockReason::try_from(4u8), Ok(BlockReason::DomainBlock));
+    assert_eq!(BlockReason::try_from(5u8), Ok(BlockReason::DomainTimeLimit));
+    assert_eq!(BlockReason::try_from(0u8), Ok(BlockReason::AppTimeLimit));
+    assert_eq!(BlockReason::try_from(3u8), Ok(BlockReason::CategoryBlock));
+    assert!(BlockReason::try_from(6u8).is_err());
+}
+
 // ═════════════════════════════════════════════════════════════════════════════
 // Cross-language D-Bus contract tests
 //

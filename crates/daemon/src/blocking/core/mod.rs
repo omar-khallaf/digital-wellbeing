@@ -35,6 +35,7 @@ use crate::policy::data::PolicyRepo;
 use crate::policy::evaluate;
 use crate::signal::DaemonSignal;
 use crate::store::DbPool;
+use crate::store::daos::daily_usage::upserts::ClosedDomainItem;
 
 pub enum InternalEvent {
     /// Flush the event buffer. The optional oneshot sender is signaled
@@ -49,19 +50,25 @@ pub enum InternalEvent {
     PolicyChanged { owner_id: Uid },
 }
 
+/// In-memory focused-domain tracking for one uid (bridge events only;
+/// domain usage is accumulated from elapsed time, not the app event log).
+#[derive(Debug, Clone)]
+pub(crate) struct CurrentDomain {
+    pub(crate) domain: DomainPattern,
+    pub(crate) start_millis: i64,
+}
+
 pub struct EnforcerActor<P: Platform, C: Clock> {
     pub(crate) blocking_repo: BlockingRepo,
     pub(crate) policy_repo: PolicyRepo,
     pub(crate) blocked_apps:
         Arc<tokio::sync::RwLock<HashMap<Uid, HashMap<AppClass, BlockedAppEntry>>>>,
     /// Blocked domains shared with the D-Bus handlers; written by domain
-    /// evaluation, which reads this handle.
-    #[expect(
-        dead_code,
-        reason = "populated and read by domain evaluation; surface-only until then"
-    )]
+    /// evaluation on bridge focus events and the minute tick.
     pub(crate) blocked_domains:
         Arc<tokio::sync::RwLock<HashMap<Uid, HashMap<DomainPattern, BlockedDomainEntry>>>>,
+    /// Currently focused domain per uid, with its focus start (clock millis).
+    pub(crate) current_domains: HashMap<Uid, CurrentDomain>,
     platform: Arc<P>,
     pub(crate) clock: C,
     signal_tx: mpsc::UnboundedSender<DaemonSignal>,
@@ -94,6 +101,7 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
                 platform,
                 blocked_apps,
                 blocked_domains,
+                current_domains: HashMap::new(),
                 clock,
                 signal_tx,
                 event_buffer: EventBuffer::default(),
@@ -157,6 +165,9 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
                 } else if let Err(e) = self.evaluate_and_enforce(self.clock.now()).await {
                     error!(error = %e, "Policy evaluation failed on minute-tick");
                 }
+                if let Err(e) = self.evaluate_domains_and_enforce(self.clock.now()).await {
+                    error!(error = %e, "Domain evaluation failed on minute-tick");
+                }
                 if let Err(e) = self.maybe_midnight_reset().await {
                     error!(error = %e, "midnight_reset failed");
                 }
@@ -194,6 +205,9 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
                 // Flush so the shutdown events are persisted immediately.
                 if let Err(e) = self.flush_buffer().await {
                     error!(error = %e, "Shutdown flush failed");
+                }
+                if let Err(e) = self.flush_all_current_domains(self.clock.now()).await {
+                    error!(error = %e, "Shutdown domain usage flush failed");
                 }
                 if let Some(tx) = ack {
                     let _ = tx.send(());
@@ -489,8 +503,231 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
         Ok(None)
     }
 
+    /// Flush one uid's open domain elapsed into closed usage, removing its
+    /// tracking entry. Returns the previously focused domain, if any.
+    async fn flush_current_domain(
+        &mut self,
+        uid: Uid,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> anyhow::Result<Option<DomainPattern>> {
+        let Some(current) = self.current_domains.get(&uid).cloned() else {
+            return Ok(None);
+        };
+        let elapsed = now.timestamp_millis() - current.start_millis;
+        if elapsed > 0 {
+            let item = ClosedDomainItem {
+                date: now.format("%Y-%m-%d").to_string(),
+                uid,
+                domain: current.domain.as_str().to_string(),
+                delta_ms: elapsed,
+            };
+            self.blocking_repo
+                .batch_upsert_closed_domains(&[item])
+                .await?;
+        }
+        self.current_domains.remove(&uid);
+        Ok(Some(current.domain))
+    }
+
+    /// Flush every uid's open domain elapsed in one batch, restarting each
+    /// tracking start at `now`. Returns the domains to re-evaluate.
+    async fn flush_all_current_domains(
+        &mut self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> anyhow::Result<Vec<(Uid, DomainPattern)>> {
+        let now_millis = now.timestamp_millis();
+        let date = now.format("%Y-%m-%d").to_string();
+        let mut items = Vec::new();
+        let mut targets = Vec::with_capacity(self.current_domains.len());
+        for (uid, current) in &self.current_domains {
+            let elapsed = now_millis - current.start_millis;
+            if elapsed > 0 {
+                items.push(ClosedDomainItem {
+                    date: date.clone(),
+                    uid: *uid,
+                    domain: current.domain.as_str().to_string(),
+                    delta_ms: elapsed,
+                });
+            }
+            targets.push((*uid, current.domain.clone()));
+        }
+        if !items.is_empty() {
+            self.blocking_repo
+                .batch_upsert_closed_domains(&items)
+                .await?;
+        }
+        for current in self.current_domains.values_mut() {
+            current.start_millis = now_millis;
+        }
+        Ok(targets)
+    }
+
+    /// Minute-tick domain pass: flush open elapsed, then re-evaluate each
+    /// currently focused domain (catches TimeLimit expiry while browsing).
+    async fn evaluate_domains_and_enforce(
+        &mut self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> anyhow::Result<()> {
+        let targets = self.flush_all_current_domains(now).await?;
+        for (uid, domain) in &targets {
+            self.apply_domain_evaluation(*uid, domain, now).await?;
+        }
+        Ok(())
+    }
+
+    /// Open elapsed for `uid`'s current domain when it equals `domain`.
+    fn domain_open_elapsed_ms(&self, uid: Uid, domain: &DomainPattern, now_ms: i64) -> i64 {
+        match self.current_domains.get(&uid) {
+            Some(current) if current.domain == *domain => (now_ms - current.start_millis).max(0),
+            _ => 0,
+        }
+    }
+
+    /// Remove a blocked-domain entry; returns it when one was present.
+    async fn clear_blocked_domain(
+        &self,
+        uid: Uid,
+        domain: &DomainPattern,
+    ) -> Option<BlockedDomainEntry> {
+        self.blocked_domains
+            .write()
+            .await
+            .entry(uid)
+            .or_default()
+            .remove(domain)
+    }
+
+    /// Evaluate one domain for a uid; mirror of `evaluate_single_app`.
+    async fn evaluate_single_domain(
+        &self,
+        uid: Uid,
+        domain: &DomainPattern,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> anyhow::Result<Option<BlockedDomainEntry>> {
+        let now_local = chrono::Utc::now();
+        let minute_of_day = (now_local.hour() * 60 + now_local.minute()) as i32;
+        let day_mask = 1i32 << now_local.weekday().num_days_from_sunday();
+        let policies: Vec<Policy> = match self
+            .policy_repo
+            .resolve_for_domain(domain, uid, day_mask, minute_of_day)
+            .await
+        {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::warn!(%domain, error = %e, "Failed to fetch domain policies");
+                Vec::new()
+            }
+        };
+        if policies.is_empty() {
+            return Ok(None);
+        }
+        let today = now.format("%Y-%m-%d").to_string();
+        let db_usage_ms = match self
+            .blocking_repo
+            .get_today_domain_usage(uid, domain.as_str(), &today)
+            .await
+        {
+            Ok(u) => u,
+            Err(e) => {
+                tracing::warn!(%domain, error = %e, "Failed to fetch domain usage");
+                0
+            }
+        };
+        let usage_ms =
+            db_usage_ms + self.domain_open_elapsed_ms(uid, domain, now.timestamp_millis());
+        let result = evaluate(&policies, (usage_ms / 60000) as u64, now);
+        for (_notify_id, _effect) in &result.notifies {
+            let body = format!("{} has exceeded its usage threshold.", domain);
+            if let Err(e) = self.platform.notify("Usage limit reached", &body).await {
+                tracing::warn!(%domain, error = %e, "Failed to send notification");
+            }
+        }
+        if let Some((policy_id, ref effect)) = result.terminating {
+            match effect {
+                crate::policy::Effect::Block => {
+                    return Ok(Some(BlockedDomainEntry {
+                        domain: domain.clone(),
+                        policy_id,
+                        reason: BlockReason::DomainBlock,
+                        blocked_since: now.timestamp_millis() as u64,
+                    }));
+                }
+                crate::policy::Effect::TimeLimit { .. } => {
+                    return Ok(Some(BlockedDomainEntry {
+                        domain: domain.clone(),
+                        policy_id,
+                        reason: BlockReason::DomainTimeLimit,
+                        blocked_since: now.timestamp_millis() as u64,
+                    }));
+                }
+                crate::policy::Effect::Allow | crate::policy::Effect::Notify { .. } => {}
+            }
+        }
+        Ok(None)
+    }
+
+    /// Apply one domain evaluation to the blocked map, emitting
+    /// `DomainBlocked` only on transitions; mirror of `evaluate_and_apply`.
+    async fn apply_domain_evaluation(
+        &self,
+        uid: Uid,
+        domain: &DomainPattern,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> anyhow::Result<()> {
+        match self.evaluate_single_domain(uid, domain, now).await? {
+            Some(entry) => {
+                let reason = entry.reason;
+                let was_new = self
+                    .blocked_domains
+                    .write()
+                    .await
+                    .entry(uid)
+                    .or_default()
+                    .insert(domain.clone(), entry)
+                    .is_none();
+                if was_new {
+                    info!(?uid, %domain, ?reason, "NEW domain block — emitting DomainBlocked {{blocked: true}}");
+                    let _ = self.signal_tx.send(DaemonSignal::DomainBlocked {
+                        uid,
+                        domain: domain.clone(),
+                        blocked: true,
+                        reason,
+                    });
+                }
+            }
+            None => {
+                if let Some(removed) = self.clear_blocked_domain(uid, domain).await {
+                    info!(?uid, %domain, "domain unblocked — emitting DomainBlocked {{blocked: false}}");
+                    let _ = self.signal_tx.send(DaemonSignal::DomainBlocked {
+                        uid,
+                        domain: domain.clone(),
+                        blocked: false,
+                        reason: removed.reason,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
     async fn handle_policy_mutation(
         &mut self,
+        owner_id: Uid,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> anyhow::Result<()> {
+        if let Some(current) = self.current_domains.get(&owner_id).cloned()
+            && let Err(e) = self
+                .apply_domain_evaluation(owner_id, &current.domain, now)
+                .await
+        {
+            error!(error = %e, "Domain re-evaluation after policy mutation failed");
+        }
+        self.reevaluate_focused_app(owner_id, now).await
+    }
+
+    /// Re-evaluate the owner's currently focused app after a policy change.
+    async fn reevaluate_focused_app(
+        &self,
         owner_id: Uid,
         now: chrono::DateTime<chrono::Utc>,
     ) -> anyhow::Result<()> {
@@ -590,6 +827,27 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
                     let _ = self.signal_tx.send(DaemonSignal::AppBlocked {
                         uid: *uid,
                         app_class: entry.app_class.clone(),
+                        blocked: false,
+                        reason: entry.reason,
+                    });
+                    false
+                }
+            });
+        }
+        drop(blocks);
+
+        // Domains mirror apps: the tick flush already restarted open
+        // tracking, so only clear daily time-limit blocks here, keeping
+        // hard domain blocks.
+        let mut domain_blocks = self.blocked_domains.write().await;
+        for (uid, domains) in domain_blocks.iter_mut() {
+            domains.retain(|_domain, entry| {
+                if matches!(entry.reason, BlockReason::DomainBlock) {
+                    true
+                } else {
+                    let _ = self.signal_tx.send(DaemonSignal::DomainBlocked {
+                        uid: *uid,
+                        domain: entry.domain.clone(),
                         blocked: false,
                         reason: entry.reason,
                     });

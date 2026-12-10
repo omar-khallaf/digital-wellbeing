@@ -56,11 +56,15 @@ pub fn dt(secs: i64) -> DateTime<Utc> {
 }
 
 /// Create an EnforcerActor with a real SQLite database and mocks.
+///
+/// The returned blocked-domains map handle is the same `Arc` the actor
+/// writes to, so tests can assert domain block state directly.
 pub async fn setup() -> (
     TempDir,
     DbPool,
     EnforcerActor<MockPlatform, VirtualClock>,
     mpsc::UnboundedReceiver<DaemonSignal>,
+    Arc<RwLock<HashMap<Uid, HashMap<DomainPattern, BlockedDomainEntry>>>>,
 ) {
     let tmp = TempDir::new().expect("temp dir");
     let db_path = tmp.path().join("test.db");
@@ -86,8 +90,8 @@ pub async fn setup() -> (
         clock,
         signal_tx,
         blocked_apps,
-        blocked_domains,
+        blocked_domains.clone(),
     );
 
-    (tmp, pool, actor, signal_rx)
+    (tmp, pool, actor, signal_rx, blocked_domains)
 }

@@ -8,6 +8,7 @@ pub(crate) struct NewPolicy {
     pub(crate) app_id: Option<i32>,
     pub(crate) category: Option<i32>,
     pub(crate) domain_pattern: Option<String>,
+    pub(crate) domain_pattern_rev: Option<String>,
     pub(crate) time_limit_minutes: Option<i32>,
     pub(crate) user_id: i32,
     pub(crate) created_by: i32,
@@ -23,5 +24,6 @@ pub(crate) struct UpdatePolicy {
     pub(crate) app_id: Option<i32>,
     pub(crate) category: Option<i32>,
     pub(crate) domain_pattern: Option<Option<String>>,
+    pub(crate) domain_pattern_rev: Option<Option<String>>,
     pub(crate) time_limit_minutes: Option<Option<i32>>,
 }

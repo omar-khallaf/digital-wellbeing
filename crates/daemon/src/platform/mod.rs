@@ -9,9 +9,9 @@ use std::sync::Arc;
 
 use futures::Stream;
 use tokio::sync::RwLock;
-use wellbeing_core::{AppClass, EventType, Uid, WindowTitle};
+use wellbeing_core::{AppClass, DomainPattern, EventType, Uid, WindowTitle};
 
-pub use linux::PluginRegistry;
+pub use linux::{BridgeManagerProxy, PluginRegistry};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PowerEventKind {
@@ -51,6 +51,16 @@ pub enum PlatformEvent {
         kind: PowerEventKind,
         uid: Uid,
     },
+    /// Bridge domain focus. Not written to the app event log; handled by
+    /// the enforcer's domain tracking instead.
+    DomainFocus {
+        uid: Uid,
+        domain: DomainPattern,
+    },
+    /// Bridge domain unfocus (no tab focused). Not written to the app log.
+    DomainUnfocus {
+        uid: Uid,
+    },
 }
 
 pub trait Platform: Send + Sync + 'static {
@@ -84,6 +94,10 @@ impl PlatformEvent {
                 kind: PowerEventKind::Shutdown,
                 ..
             } => EventType::ShutDown,
+            // Domain events never enter the app event log; these arms only
+            // keep the conversion exhaustive for generic callers.
+            PlatformEvent::DomainFocus { .. } => EventType::Focus,
+            PlatformEvent::DomainUnfocus { .. } => EventType::Unfocus,
         }
     }
 
@@ -102,7 +116,9 @@ impl PlatformEvent {
             | PlatformEvent::Resume { uid }
             | PlatformEvent::LogOut { uid }
             | PlatformEvent::Locked { uid }
-            | PlatformEvent::PowerEvent { uid, .. } => *uid,
+            | PlatformEvent::PowerEvent { uid, .. }
+            | PlatformEvent::DomainFocus { uid, .. }
+            | PlatformEvent::DomainUnfocus { uid } => *uid,
         }
     }
 
@@ -112,6 +128,14 @@ impl PlatformEvent {
             PlatformEvent::Focus { app_class, .. } | PlatformEvent::Block { app_class, .. } => {
                 Some(app_class)
             }
+            _ => None,
+        }
+    }
+
+    /// Domain associated with this event, if any.
+    pub fn domain(&self) -> Option<&DomainPattern> {
+        match self {
+            PlatformEvent::DomainFocus { domain, .. } => Some(domain),
             _ => None,
         }
     }

@@ -151,6 +151,8 @@ impl PolicyRepo {
 
         let domain_pattern: Option<String> =
             (input.target_type == TargetType::Domain).then(|| input.domain_pattern.to_string());
+        let domain_pattern_rev: Option<String> =
+            (input.target_type == TargetType::Domain).then(|| input.domain_pattern.reversed());
 
         let time_limit = match input.effect {
             CoreEffect::TimeLimit | CoreEffect::Notify => {
@@ -167,6 +169,7 @@ impl PolicyRepo {
             app_id,
             category,
             domain_pattern,
+            domain_pattern_rev,
             time_limit_minutes: time_limit,
             user_id: owner.0 as i32,
             created_by: created_by.0 as i32,
@@ -197,6 +200,9 @@ impl PolicyRepo {
         let domain_pattern: Option<Option<String>> = Some(
             (input.target_type == TargetType::Domain).then(|| input.domain_pattern.to_string()),
         );
+        let domain_pattern_rev: Option<Option<String>> = Some(
+            (input.target_type == TargetType::Domain).then(|| input.domain_pattern.reversed()),
+        );
 
         let time_limit = Some(match input.effect {
             CoreEffect::TimeLimit | CoreEffect::Notify => {
@@ -213,6 +219,7 @@ impl PolicyRepo {
             app_id,
             category,
             domain_pattern,
+            domain_pattern_rev,
             time_limit_minutes: time_limit,
         };
 
@@ -265,6 +272,32 @@ impl PolicyRepo {
             ?category_discriminants,
             count = policies.len(),
             "resolve_for_app: returning policies"
+        );
+        Ok(policies)
+    }
+
+    /// Resolve all active policies for a focused domain (evaluation path).
+    ///
+    /// Like [`Self::resolve_for_app`], schedules are pre-filtered by the DAO
+    /// and domain patterns are post-filtered with suffix matching there.
+    pub async fn resolve_for_domain(
+        &self,
+        domain: &DomainPattern,
+        uid: Uid,
+        day_mask: i32,
+        minute: i32,
+    ) -> anyhow::Result<Vec<Policy>> {
+        let conn = self.pool.client().await?;
+        let rows =
+            queries::resolve_policies_for_domain(&conn, domain, uid, day_mask, minute).await?;
+        let policies: Vec<Policy> = rows.into_iter().map(Policy::from).collect();
+        tracing::debug!(
+            domain = %domain,
+            ?uid,
+            day_mask,
+            minute,
+            count = policies.len(),
+            "resolve_for_domain: returning policies"
         );
         Ok(policies)
     }

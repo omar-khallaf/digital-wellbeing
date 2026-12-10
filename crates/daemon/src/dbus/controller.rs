@@ -6,10 +6,12 @@ use std::sync::Arc;
 use tokio::sync::{RwLock, mpsc, mpsc::UnboundedSender};
 use wellbeing_core::{Clock, PluginInstanceId, Uid};
 
+use futures::StreamExt;
+
 use crate::blocking::InternalEvent;
 use crate::categorization::data::CategorizationRepo;
 use crate::platform::PlatformEvent;
-use crate::platform::linux::PluginRegistry;
+use crate::platform::linux::{BridgeManagerProxy, PluginRegistry, parse_domain_event};
 use crate::policy::data::PolicyRepo;
 use crate::reports::data::ReportsRepo;
 
@@ -45,21 +47,86 @@ pub struct DaemonInterfaceConfig {
     pub policy_tx: mpsc::Sender<InternalEvent>,
 }
 
-/// Registry tracking domain-bridge clients.
+/// One registered bridge: authenticated uid plus its D-Bus proxy.
+struct BridgeClient {
+    uid: Uid,
+    proxy: BridgeManagerProxy<'static>,
+}
+
+/// Registry tracking domain-bridge clients, mirroring `PluginRegistry`.
 pub struct BridgeRegistry {
-    bridges: HashMap<PluginInstanceId, Uid>,
+    clients: HashMap<PluginInstanceId, BridgeClient>,
+    by_uid: HashMap<Uid, PluginInstanceId>,
 }
 
 impl BridgeRegistry {
     pub fn new() -> Self {
         Self {
-            bridges: HashMap::new(),
+            clients: HashMap::new(),
+            by_uid: HashMap::new(),
         }
     }
 
-    pub fn register(&mut self, instance_id: PluginInstanceId, uid: Uid) {
-        self.bridges.insert(instance_id.clone(), uid);
+    pub fn register(
+        &mut self,
+        instance_id: PluginInstanceId,
+        uid: Uid,
+        proxy: BridgeManagerProxy<'static>,
+    ) {
+        if let Some(old_id) = self.by_uid.insert(uid, instance_id.clone()) {
+            self.clients.remove(&old_id);
+            tracing::warn!(?uid, "replaced bridge instance");
+        }
+        self.clients
+            .insert(instance_id.clone(), BridgeClient { uid, proxy });
         tracing::info!(?instance_id, ?uid, "bridge registered");
+    }
+
+    /// Remove a bridge registration; returns its uid when it was present.
+    pub fn unregister(&mut self, instance_id: &PluginInstanceId) -> Option<Uid> {
+        let client = self.clients.remove(instance_id)?;
+        self.by_uid.remove(&client.uid);
+        tracing::info!(?client.uid, "bridge unregistered");
+        Some(client.uid)
+    }
+
+    /// Subscribe to a bridge's `DomainEvent` signals, parsed into
+    /// [`PlatformEvent`]s. When the stream ends (bridge gone), a final
+    /// `DomainUnfocus` is synthesized so the enforcer flushes usage.
+    pub fn subscribe_domain_events(
+        &self,
+        instance_id: &PluginInstanceId,
+        handle: &tokio::runtime::Handle,
+    ) -> Option<tokio::sync::mpsc::Receiver<PlatformEvent>> {
+        let client = self.clients.get(instance_id)?;
+        let proxy = client.proxy.clone();
+        let uid = client.uid;
+        let (tx, rx) = tokio::sync::mpsc::channel::<PlatformEvent>(256);
+        handle.spawn(async move {
+            let mut stream = match proxy.receive_domain_event().await {
+                Ok(s) => s,
+                Err(e) => {
+                    tracing::error!("failed to subscribe DomainEvent signal: {e}");
+                    return;
+                }
+            };
+            while let Some(signal) = stream.next().await {
+                match signal.args() {
+                    Ok(args) => {
+                        if let Some(event) =
+                            parse_domain_event(args.tag, &args.domain, args.tab_id, uid)
+                        {
+                            tx.send(event).await.ok();
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!(?uid, error = %e, "failed to deserialize DomainEvent args");
+                    }
+                }
+            }
+            tx.send(PlatformEvent::DomainUnfocus { uid }).await.ok();
+        });
+        Some(rx)
     }
 }
 

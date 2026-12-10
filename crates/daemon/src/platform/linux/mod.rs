@@ -10,8 +10,10 @@ use zvariant::Value;
 use crate::bus_resolution::BusMode;
 use crate::platform::{Platform, PlatformEvent};
 
+mod bridge;
 mod manager;
 
+pub use bridge::{BridgeManagerProxy, parse_domain_event};
 pub use manager::{ManagerClient, ManagerProxy, PluginRegistry};
 
 #[proxy(

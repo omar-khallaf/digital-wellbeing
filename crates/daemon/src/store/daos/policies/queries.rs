@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use turso::params_from_iter;
-use wellbeing_core::Uid;
+use wellbeing_core::{DomainPattern, Uid};
 
 use crate::policy::data::insert::{NewPolicy, UpdatePolicy};
 use crate::policy::data::models::{PolicyTableRow, ScheduleRow};
@@ -26,6 +26,78 @@ pub(crate) async fn get_policy_user(conn: &DbConn, id: i32) -> anyhow::Result<i3
     } else {
         anyhow::bail!("policy not found")
     }
+}
+
+/// Map one selected row (the shared 12-column policy list) to a table row.
+fn policy_table_row(row: &turso::Row) -> anyhow::Result<PolicyTableRow> {
+    Ok(PolicyTableRow {
+        id: row.get::<i32>(0)?,
+        name: row.get::<String>(1)?,
+        priority: row.get::<i32>(2)?,
+        effect: row.get::<i32>(3)?,
+        target_type: row.get::<i32>(4)?,
+        app_id: row.get::<Option<i32>>(5)?,
+        category: row.get::<Option<i32>>(6)?,
+        domain_pattern: row.get::<Option<String>>(7)?,
+        domain_pattern_rev: row.get::<Option<String>>(8)?,
+        time_limit_minutes: row.get::<Option<i32>>(9)?,
+        user_id: row.get::<i32>(10)?,
+        created_by: row.get::<i32>(11)?,
+    })
+}
+
+/// Shared 12-column SELECT list, in `policy_table_row` order.
+const POLICY_COLUMNS: [&str; 12] = [
+    policies::ID,
+    policies::NAME,
+    policies::PRIORITY,
+    policies::EFFECT,
+    policies::TARGET_TYPE,
+    policies::APP_ID,
+    policies::CATEGORY,
+    policies::DOMAIN_PATTERN,
+    policies::DOMAIN_PATTERN_REV,
+    policies::TIME_LIMIT_MINUTES,
+    policies::USER_ID,
+    policies::CREATED_BY,
+];
+
+/// Whether any schedule window for a policy is active (none = always active).
+fn schedule_matches(schedules: Option<&Vec<&ScheduleRow>>, day_mask: i32, minute: i32) -> bool {
+    match schedules {
+        None => true,
+        Some(scheds) => scheds.iter().any(|s| {
+            let day_match = (s.day_mask & day_mask) != 0;
+            let time_match = if s.start_minute < s.end_minute {
+                minute >= s.start_minute && minute < s.end_minute
+            } else {
+                minute >= s.start_minute || minute < s.end_minute
+            };
+            day_match && time_match
+        }),
+    }
+}
+
+/// Load schedules for `rows` and keep only policies active at day/minute.
+async fn filter_active_by_schedule(
+    conn: &DbConn,
+    rows: Vec<PolicyTableRow>,
+    day_mask: i32,
+    minute: i32,
+) -> anyhow::Result<Vec<PolicyTableRow>> {
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let policy_ids: Vec<i32> = rows.iter().map(|r| r.id).collect();
+    let schedule_rows: Vec<ScheduleRow> = load_schedules(conn, &policy_ids).await?;
+    let mut schedule_map: HashMap<i32, Vec<&ScheduleRow>> = HashMap::new();
+    for sr in &schedule_rows {
+        schedule_map.entry(sr.policy_id).or_default().push(sr);
+    }
+    Ok(rows
+        .into_iter()
+        .filter(|row| schedule_matches(schedule_map.get(&row.id), day_mask, minute))
+        .collect())
 }
 
 /// Hot-path: return ALL matching policies for an app, pre-sorted by priority.
@@ -74,20 +146,7 @@ pub(crate) async fn resolve_policies_for_app_full(
         target_conditions.join(" OR "),
     );
 
-    let columns = [
-        policies::ID,
-        policies::NAME,
-        policies::PRIORITY,
-        policies::EFFECT,
-        policies::TARGET_TYPE,
-        policies::APP_ID,
-        policies::CATEGORY,
-        policies::DOMAIN_PATTERN,
-        policies::TIME_LIMIT_MINUTES,
-        policies::USER_ID,
-        policies::CREATED_BY,
-    ]
-    .join(", ");
+    let columns = POLICY_COLUMNS.join(", ");
 
     let sql = format!(
         "SELECT {columns} FROM {} WHERE {} ORDER BY {} ASC, {} ASC",
@@ -107,65 +166,71 @@ pub(crate) async fn resolve_policies_for_app_full(
     let mut result = conn.query(&sql, params_from_iter(params)).await?;
     let mut table_rows = Vec::new();
     while let Some(row) = result.next().await? {
-        table_rows.push(PolicyTableRow {
-            id: row.get(0)?,
-            name: row.get(1)?,
-            priority: row.get(2)?,
-            effect: row.get(3)?,
-            target_type: row.get(4)?,
-            app_id: row.get::<Option<i32>>(5)?,
-            category: row.get::<Option<i32>>(6)?,
-            domain_pattern: row.get::<Option<String>>(7)?,
-            time_limit_minutes: row.get::<Option<i32>>(8)?,
-            user_id: row.get(9)?,
-            created_by: row.get(10)?,
-        });
+        table_rows.push(policy_table_row(&row)?);
     }
 
-    if table_rows.is_empty() {
-        return Ok(Vec::new());
+    filter_active_by_schedule(conn, table_rows, day_mask, minute).await
+}
+
+/// Whether a candidate row applies to `domain`: `Any` always does, a
+/// `Domain` row only when its pattern suffix-matches the focused domain.
+fn domain_row_matches(row: &PolicyTableRow, domain: &DomainPattern) -> bool {
+    if row.target_type == 3 {
+        return true;
     }
-
-    // Load all schedule rows for these policies.
-    let policy_ids: Vec<i32> = table_rows.iter().map(|r| r.id).collect();
-    let schedule_rows: Vec<ScheduleRow> = load_schedules(conn, &policy_ids).await?;
-
-    // Index schedules by policy_id.
-    let schedule_map: HashMap<i32, Vec<&ScheduleRow>> = {
-        let mut m: HashMap<i32, Vec<&ScheduleRow>> = HashMap::new();
-        for sr in &schedule_rows {
-            m.entry(sr.policy_id).or_default().push(sr);
+    if row.target_type != 2 {
+        return false;
+    }
+    if let Some(rev) = &row.domain_pattern_rev {
+        let focused_rev = domain.reversed();
+        let prefix_hit = focused_rev == *rev || focused_rev.starts_with(&format!("{rev}."));
+        if !prefix_hit {
+            return false;
         }
-        m
-    };
-
-    // Filter by schedule and build PolicyRow.
-    let mut result = Vec::new();
-    for row in table_rows {
-        let schedules = schedule_map.get(&row.id);
-
-        // No schedule = always active.
-        let schedule_matches = match schedules {
-            None => true,
-            Some(scheds) => scheds.iter().any(|s| {
-                let day_match = (s.day_mask & day_mask) != 0;
-                let time_match = if s.start_minute < s.end_minute {
-                    minute >= s.start_minute && minute < s.end_minute
-                } else {
-                    minute >= s.start_minute || minute < s.end_minute
-                };
-                day_match && time_match
-            }),
-        };
-
-        if !schedule_matches {
-            continue;
-        }
-
-        result.push(row);
     }
+    row.domain_pattern
+        .as_deref()
+        .and_then(|p| DomainPattern::new(p).ok())
+        .is_some_and(|pattern| pattern.matches(domain))
+}
 
-    Ok(result)
+/// Hot-path: return active policies for a focused domain, priority-sorted.
+///
+/// SQL narrows to reversed-prefix candidates (plus NULL-reversed rows);
+/// every candidate is then post-filtered with [`DomainPattern::matches`].
+pub(crate) async fn resolve_policies_for_domain(
+    conn: &DbConn,
+    domain: &DomainPattern,
+    uid: Uid,
+    day_mask: i32,
+    minute: i32,
+) -> anyhow::Result<Vec<PolicyTableRow>> {
+    let focused_rev = domain.reversed();
+    let columns = POLICY_COLUMNS.join(", ");
+    let sql = format!(
+        "SELECT {columns} FROM {} WHERE {} = ? AND ({} = 3 OR ({} = 2 AND \
+         ({} IS NULL OR ? = {} OR ? LIKE ({} || '.%')))) ORDER BY {} ASC",
+        policies::TABLE,
+        policies::USER_ID,
+        policies::TARGET_TYPE,
+        policies::TARGET_TYPE,
+        policies::DOMAIN_PATTERN_REV,
+        policies::DOMAIN_PATTERN_REV,
+        policies::DOMAIN_PATTERN_REV,
+        policies::PRIORITY,
+    );
+    let mut result = conn
+        .query(&sql, (uid.0 as i32, focused_rev.clone(), focused_rev))
+        .await?;
+    let mut rows = Vec::new();
+    while let Some(row) = result.next().await? {
+        rows.push(policy_table_row(&row)?);
+    }
+    let candidates: Vec<PolicyTableRow> = rows
+        .into_iter()
+        .filter(|row| domain_row_matches(row, domain))
+        .collect();
+    filter_active_by_schedule(conn, candidates, day_mask, minute).await
 }
 
 /// Read all policies, optionally filtered by user_id.
@@ -176,7 +241,7 @@ pub(crate) async fn read_policies(
 ) -> anyhow::Result<Vec<PolicyTableRow>> {
     let sql = if caller_root {
         format!(
-            "SELECT {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {} FROM {} ORDER BY {} ASC, {} ASC",
+            "SELECT {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {} FROM {} ORDER BY {} ASC, {} ASC",
             policies::ID,
             policies::NAME,
             policies::PRIORITY,
@@ -185,6 +250,7 @@ pub(crate) async fn read_policies(
             policies::APP_ID,
             policies::CATEGORY,
             policies::DOMAIN_PATTERN,
+            policies::DOMAIN_PATTERN_REV,
             policies::TIME_LIMIT_MINUTES,
             policies::USER_ID,
             policies::CREATED_BY,
@@ -194,7 +260,7 @@ pub(crate) async fn read_policies(
         )
     } else {
         format!(
-            "SELECT {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {} FROM {} WHERE {} = ? ORDER BY {} ASC, {} ASC",
+            "SELECT {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {} FROM {} WHERE {} = ? ORDER BY {} ASC, {} ASC",
             policies::ID,
             policies::NAME,
             policies::PRIORITY,
@@ -203,6 +269,7 @@ pub(crate) async fn read_policies(
             policies::APP_ID,
             policies::CATEGORY,
             policies::DOMAIN_PATTERN,
+            policies::DOMAIN_PATTERN_REV,
             policies::TIME_LIMIT_MINUTES,
             policies::USER_ID,
             policies::CREATED_BY,
@@ -221,19 +288,7 @@ pub(crate) async fn read_policies(
 
     let mut table_rows = Vec::new();
     while let Some(row) = result.next().await? {
-        table_rows.push(PolicyTableRow {
-            id: row.get(0)?,
-            name: row.get(1)?,
-            priority: row.get(2)?,
-            effect: row.get(3)?,
-            target_type: row.get(4)?,
-            app_id: row.get::<Option<i32>>(5)?,
-            category: row.get::<Option<i32>>(6)?,
-            domain_pattern: row.get::<Option<String>>(7)?,
-            time_limit_minutes: row.get::<Option<i32>>(8)?,
-            user_id: row.get(9)?,
-            created_by: row.get(10)?,
-        });
+        table_rows.push(policy_table_row(&row)?);
     }
 
     Ok(table_rows)
@@ -245,8 +300,8 @@ pub(crate) async fn create_policy(
     new: NewPolicy,
 ) -> anyhow::Result<wellbeing_core::PolicyId> {
     let sql = format!(
-        "INSERT INTO {} ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
+        "INSERT INTO {} ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
          RETURNING {}",
         policies::TABLE,
         policies::NAME,
@@ -256,6 +311,7 @@ pub(crate) async fn create_policy(
         policies::APP_ID,
         policies::CATEGORY,
         policies::DOMAIN_PATTERN,
+        policies::DOMAIN_PATTERN_REV,
         policies::TIME_LIMIT_MINUTES,
         policies::USER_ID,
         policies::CREATED_BY,
@@ -273,6 +329,7 @@ pub(crate) async fn create_policy(
                 new.app_id,
                 new.category,
                 new.domain_pattern,
+                new.domain_pattern_rev,
                 new.time_limit_minutes,
                 new.user_id,
                 new.created_by,
@@ -323,6 +380,13 @@ pub(crate) async fn update_policy(
     if let Some(domain_pattern) = changes.domain_pattern {
         set_clauses.push(format!("{} = ?", policies::DOMAIN_PATTERN));
         params.push(domain_pattern.into());
+    }
+    if let Some(domain_pattern_rev) = changes.domain_pattern_rev {
+        set_clauses.push(format!("{} = ?", policies::DOMAIN_PATTERN_REV));
+        params.push(match domain_pattern_rev {
+            Some(rev) => turso::Value::Text(rev),
+            None => turso::Value::Null,
+        });
     }
     if let Some(time_limit_minutes) = changes.time_limit_minutes {
         set_clauses.push(format!("{} = ?", policies::TIME_LIMIT_MINUTES));
@@ -406,4 +470,162 @@ pub(crate) async fn load_schedules(
         });
     }
     Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+    use wellbeing_core::{DomainPattern, Uid};
+
+    use crate::store::DbPool;
+    use crate::store::StoreBuilder;
+
+    async fn setup_conn() -> (TempDir, DbPool, DbConn) {
+        let tmp = TempDir::new().expect("temp dir");
+        let pool = StoreBuilder::new(tmp.path().join("test.db"))
+            .build()
+            .await
+            .expect("build store");
+        let conn = pool.client().await.expect("client");
+        (tmp, pool, conn)
+    }
+
+    async fn insert_domain_policy(conn: &DbConn, domain: &str, uid: i32, priority: i32) -> i64 {
+        let pattern = DomainPattern::new(domain).expect("valid domain");
+        let id = create_policy(
+            conn,
+            NewPolicy {
+                name: format!("domain-{domain}-{uid}"),
+                priority,
+                effect: 1,
+                target_type: 2,
+                app_id: None,
+                category: None,
+                domain_pattern: Some(pattern.to_string()),
+                domain_pattern_rev: Some(pattern.reversed()),
+                time_limit_minutes: None,
+                user_id: uid,
+                created_by: uid,
+            },
+        )
+        .await
+        .expect("create domain policy");
+        id.0
+    }
+
+    async fn insert_any_policy(conn: &DbConn, uid: i32, priority: i32) -> i64 {
+        let id = create_policy(
+            conn,
+            NewPolicy {
+                name: format!("any-{uid}"),
+                priority,
+                effect: 0,
+                target_type: 3,
+                app_id: None,
+                category: None,
+                domain_pattern: None,
+                domain_pattern_rev: None,
+                time_limit_minutes: None,
+                user_id: uid,
+                created_by: uid,
+            },
+        )
+        .await
+        .expect("create any policy");
+        id.0
+    }
+
+    fn ids(rows: &[PolicyTableRow]) -> Vec<i32> {
+        rows.iter().map(|r| r.id).collect()
+    }
+
+    #[tokio::test]
+    async fn resolve_for_domain_subdomain_any_and_user_scope() {
+        // Given domain + Any policies for uid 1000 and a domain policy for uid 1001.
+        let (_tmp, _pool, conn) = setup_conn().await;
+        let domain_id = insert_domain_policy(&conn, "youtube.com", 1000, 100).await;
+        let any_id = insert_any_policy(&conn, 1000, 50).await;
+        let _other = insert_domain_policy(&conn, "youtube.com", 1001, 10).await;
+
+        // When resolving a subdomain for uid 1000, Then Any and the domain
+        // policy match (priority order), and the other user's row is absent.
+        let focused = DomainPattern::new("www.youtube.com").unwrap();
+        let rows = resolve_policies_for_domain(&conn, &focused, Uid(1000), 2, 600)
+            .await
+            .expect("resolve");
+        assert_eq!(ids(&rows), vec![any_id as i32, domain_id as i32]);
+    }
+
+    #[tokio::test]
+    async fn resolve_for_domain_excludes_non_suffix_and_inactive_schedule() {
+        // Given a domain policy on an inactive schedule (00:00-05:00).
+        let (_tmp, _pool, conn) = setup_conn().await;
+        let domain_id = insert_domain_policy(&conn, "youtube.com", 1000, 100).await;
+        conn.execute(
+            "INSERT INTO policy_schedules (policy_id, start_minute, end_minute, day_mask) \
+             VALUES (?1, 0, 300, 127)",
+            (domain_id as i32,),
+        )
+        .await
+        .expect("insert schedule");
+        let _any_id = insert_any_policy(&conn, 1000, 50).await;
+
+        // When resolving a non-suffix host at minute 600, Then only Any remains.
+        let focused = DomainPattern::new("xyoutube.com").unwrap();
+        let rows = resolve_policies_for_domain(&conn, &focused, Uid(1000), 2, 600)
+            .await
+            .expect("resolve non-suffix");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].target_type, 3);
+
+        // When resolving the real subdomain at minute 600, Then the inactive
+        // schedule still excludes the domain policy.
+        let focused = DomainPattern::new("www.youtube.com").unwrap();
+        let rows = resolve_policies_for_domain(&conn, &focused, Uid(1000), 2, 600)
+            .await
+            .expect("resolve inactive");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].target_type, 3);
+
+        // When the minute falls inside the window, Then the domain policy resolves.
+        let rows = resolve_policies_for_domain(&conn, &focused, Uid(1000), 2, 120)
+            .await
+            .expect("resolve active");
+        assert_eq!(rows.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn resolve_for_domain_backfills_missing_reversed_value() {
+        // Given a pre-existing domain row whose reversed column is NULL.
+        let (_tmp, _pool, conn) = setup_conn().await;
+        let mut result = conn
+            .query(
+                "INSERT INTO policies (name, priority, effect, target_type, app_id, category, \
+                 domain_pattern, domain_pattern_rev, user_id, created_by) \
+                 VALUES ('raw', 100, 1, 2, NULL, NULL, 'example.org', NULL, 1000, 1000) \
+                 RETURNING id",
+                (),
+            )
+            .await
+            .expect("raw insert");
+        let raw_id: i32 = result
+            .next()
+            .await
+            .expect("row")
+            .expect("get")
+            .get(0)
+            .expect("id");
+        drop(result);
+
+        // When the backfill helper runs, Then the row resolves for a subdomain.
+        crate::store::migrations::backfill_domain_pattern_revs(&conn)
+            .await
+            .expect("backfill");
+        let focused = DomainPattern::new("www.example.org").unwrap();
+        let rows = resolve_policies_for_domain(&conn, &focused, Uid(1000), 2, 600)
+            .await
+            .expect("resolve");
+        assert_eq!(ids(&rows), vec![raw_id]);
+    }
 }

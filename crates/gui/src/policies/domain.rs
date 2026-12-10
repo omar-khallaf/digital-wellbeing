@@ -84,8 +84,10 @@ pub fn policy_input_from(target: PolicyTarget, form: &PolicyConfigForm) -> Polic
     };
     let placeholder_app_class =
         || AppClass::new("_").expect("static sentinel '_' is a valid non-empty AppClass");
-    let placeholder_domain =
-        || DomainPattern::new("_").expect("static sentinel '_' is a valid non-empty DomainPattern");
+    let placeholder_domain = || {
+        DomainPattern::new("unknown")
+            .expect("static sentinel 'unknown' is a valid non-empty DomainPattern")
+    };
     let category = match target {
         PolicyTarget::Category(cat) => cat,
         _ => form.category,

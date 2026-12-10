@@ -17,6 +17,16 @@ pub const MANAGER_INTERFACE: &str = "org.wellbeing.v1.Manager";
 
 pub const MANAGER_OBJECT_PATH: &str = "/org/wellbeing/Manager";
 
+// ── Bridge interface ─────────────────────────────────────────────────────────
+
+/// Well-known D-Bus interface name for the browser bridge's DomainEvent API.
+pub const BRIDGE_INTERFACE: &str = "org.wellbeing.v1.Bridge";
+
+pub const BRIDGE_OBJECT_PATH: &str = "/org/wellbeing/Bridge";
+
+/// Name of the bridge `DomainEvent` signal.
+pub const DOMAIN_EVENT_SIGNAL: &str = "DomainEvent";
+
 // ── Signal names on the Controller interface ─────────────────────────────────
 
 /// Emitted when an app becomes blocked for a user.
@@ -74,6 +84,12 @@ pub const GET_BLOCKED_DOMAINS_METHOD: &str = "GetBlockedDomains";
 
 /// Returns blocked domains for a single user.
 pub const GET_BLOCKED_DOMAINS_FOR_USER_METHOD: &str = "GetBlockedDomainsForUser";
+
+/// Returns per-domain usage aggregated across a date range.
+pub const GET_DOMAIN_USAGE_RANGE_METHOD: &str = "GetDomainUsageRange";
+
+/// Returns per-domain usage for a single user (root only).
+pub const GET_DOMAIN_USAGE_RANGE_FOR_USER_METHOD: &str = "GetDomainUsageRangeForUser";
 
 // ── Signal names on the Manager interface ────────────────────────────────────
 
@@ -152,6 +168,36 @@ pub const EVENT_FIELD_POWER_TAG: usize = 3;
 pub const EVENT_STRUCT_FIELD_COUNT: usize = 4;
 
 // ═════════════════════════════════════════════════════════════════════════════
+// Bridge `DomainEvent` signal.
+//
+// Carries a D-Bus struct with 3 fields:
+//   (u:tag, s:domain, u:tab_id)
+//
+// Signature: `(usu)`
+
+pub const DOMAIN_EVENT_STRUCT_SIGNATURE: &str = "(usu)";
+
+/// DomainEvent tag for Focus — a tab showing `domain` gained focus.
+pub const DOMAIN_EVENT_TAG_FOCUS: u32 = 0;
+
+/// DomainEvent tag for Unfocus — no tab is focused for the bridge uid.
+pub const DOMAIN_EVENT_TAG_UNFOCUS: u32 = 1;
+
+/// DomainEvent tag for Block — bridge-side notice that a domain is blocked.
+pub const DOMAIN_EVENT_TAG_BLOCK: u32 = 2;
+
+/// Index: tag (u32) — DomainEvent variant discriminator.
+pub const DOMAIN_EVENT_FIELD_TAG: usize = 0;
+
+/// Index: domain (string) — focused domain (Focus, Block).
+pub const DOMAIN_EVENT_FIELD_DOMAIN: usize = 1;
+
+/// Index: tab_id (u32) — originating tab identifier.
+pub const DOMAIN_EVENT_FIELD_TAB_ID: usize = 2;
+
+pub const DOMAIN_EVENT_STRUCT_FIELD_COUNT: usize = 3;
+
+// ═════════════════════════════════════════════════════════════════════════════
 // D-Bus type signatures (cross-language contract)
 //
 // These string constants pin the D-Bus wire signatures that both Rust (zvariant)
@@ -221,6 +267,22 @@ mod tests {
             GET_BLOCKED_DOMAINS_FOR_USER_METHOD,
             "GetBlockedDomainsForUser"
         );
+        assert_eq!(GET_DOMAIN_USAGE_RANGE_METHOD, "GetDomainUsageRange");
+        assert_eq!(
+            GET_DOMAIN_USAGE_RANGE_FOR_USER_METHOD,
+            "GetDomainUsageRangeForUser"
+        );
+    }
+
+    #[test]
+    fn bridge_contract_constants_match_roadmap() {
+        assert_eq!(BRIDGE_INTERFACE, "org.wellbeing.v1.Bridge");
+        assert_eq!(DOMAIN_EVENT_SIGNAL, "DomainEvent");
+        assert_eq!(DOMAIN_EVENT_STRUCT_SIGNATURE, "(usu)");
+        assert_eq!(DOMAIN_EVENT_TAG_FOCUS, 0);
+        assert_eq!(DOMAIN_EVENT_TAG_UNFOCUS, 1);
+        assert_eq!(DOMAIN_EVENT_TAG_BLOCK, 2);
+        assert_eq!(DOMAIN_EVENT_STRUCT_FIELD_COUNT, 3);
     }
 
     #[test]

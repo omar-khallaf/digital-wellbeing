@@ -7,10 +7,15 @@
 //! creates the tracking table if missing, then runs only unapplied migrations
 //! in sorted order, each wrapped in a transaction.
 
+use wellbeing_core::DomainPattern;
+
 use crate::store::connection::DbConn;
+use crate::store::schema_constants::policies;
 
 const MIGRATION_INITIAL_SCHEMA: &str =
     include_str!("../../../../migrations/2026-07-18-000001_initial_schema/up.sql");
+const MIGRATION_DOMAIN_POLICIES: &str =
+    include_str!("../../../../migrations/2026-12-10-000002_domain_policies/up.sql");
 
 #[derive(Debug, Clone, Copy)]
 struct EmbeddedMigration {
@@ -19,10 +24,16 @@ struct EmbeddedMigration {
 }
 
 fn embedded_migrations() -> &'static [EmbeddedMigration] {
-    &[EmbeddedMigration {
-        name: "2026-07-18-000001_initial_schema",
-        sql: MIGRATION_INITIAL_SCHEMA,
-    }]
+    &[
+        EmbeddedMigration {
+            name: "2026-07-18-000001_initial_schema",
+            sql: MIGRATION_INITIAL_SCHEMA,
+        },
+        EmbeddedMigration {
+            name: "2026-12-10-000002_domain_policies",
+            sql: MIGRATION_DOMAIN_POLICIES,
+        },
+    ]
 }
 
 /// Run all pending embedded migrations. Called once at startup.
@@ -113,6 +124,42 @@ pub async fn run_migrations(conn: &DbConn) -> anyhow::Result<()> {
     }
 
     tracing::info!("migration runner: all pending migrations completed successfully");
+    Ok(())
+}
+
+/// Fill `domain_pattern_rev` for domain policies missing it. Idempotent:
+/// only NULL-reversed rows are read, and each update re-checks NULL.
+///
+/// Rows whose stored pattern no longer validates keep a NULL reversed
+/// value; domain resolution still considers them and post-filters.
+pub(crate) async fn backfill_domain_pattern_revs(conn: &DbConn) -> anyhow::Result<()> {
+    let sql = format!(
+        "SELECT {}, {} FROM {} WHERE {} = 2 AND {} IS NULL AND {} IS NOT NULL",
+        policies::ID,
+        policies::DOMAIN_PATTERN,
+        policies::TABLE,
+        policies::TARGET_TYPE,
+        policies::DOMAIN_PATTERN_REV,
+        policies::DOMAIN_PATTERN,
+    );
+    let mut result = conn.query(&sql, ()).await?;
+    let mut pending: Vec<(i32, String)> = Vec::new();
+    while let Some(row) = result.next().await? {
+        pending.push((row.get(0)?, row.get(1)?));
+    }
+    drop(result);
+    for (id, pattern) in pending {
+        if let Ok(valid) = DomainPattern::new(&pattern) {
+            let update = format!(
+                "UPDATE {} SET {} = ?1 WHERE {} = ?2 AND {} IS NULL",
+                policies::TABLE,
+                policies::DOMAIN_PATTERN_REV,
+                policies::ID,
+                policies::DOMAIN_PATTERN_REV,
+            );
+            conn.execute(&update, (valid.reversed(), id)).await?;
+        }
+    }
     Ok(())
 }
 

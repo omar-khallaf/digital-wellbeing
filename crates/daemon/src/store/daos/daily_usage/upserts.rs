@@ -9,7 +9,7 @@ use wellbeing_core::{Uid, WindowTitle};
 
 use crate::store::connection::DbConn;
 use crate::store::schema_constants::{
-    daily_usage_by_app, daily_usage_by_category, daily_usage_by_title,
+    daily_usage_by_app, daily_usage_by_category, daily_usage_by_domain, daily_usage_by_title,
 };
 
 // ---------------------------------------------------------------------------
@@ -51,6 +51,13 @@ pub(crate) struct OpenTitleItem {
     pub app_id: i32,
     pub title: WindowTitle,
     pub open_ms: i64,
+}
+
+pub(crate) struct ClosedDomainItem {
+    pub date: String,
+    pub uid: Uid,
+    pub domain: String,
+    pub delta_ms: i64,
 }
 
 pub(crate) struct OpenCategoryItem {
@@ -365,6 +372,53 @@ pub(crate) async fn batch_upsert_open_categories(
             daily_usage_by_category::OPEN_MILLIS,
             daily_usage_by_category::OPEN_MILLIS
         )],
+        5,
+        p,
+    )
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// daily_usage_by_domain
+// ---------------------------------------------------------------------------
+
+pub(crate) async fn batch_upsert_closed_domains(
+    conn: &DbConn,
+    items: &[ClosedDomainItem],
+) -> anyhow::Result<()> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let mut p: Vec<Value> = Vec::with_capacity(items.len() * 5);
+    for it in items {
+        p.push(it.date.clone().into());
+        p.push((it.uid.0 as i32).into());
+        p.push(it.domain.clone().into());
+        p.push(it.delta_ms.into());
+        p.push(Value::Integer(0));
+    }
+    exec_batch(
+        conn,
+        daily_usage_by_domain::TABLE,
+        &[
+            daily_usage_by_domain::DATE,
+            daily_usage_by_domain::USER_ID,
+            daily_usage_by_domain::DOMAIN,
+            daily_usage_by_domain::CLOSED_MILLIS,
+            daily_usage_by_domain::OPEN_MILLIS,
+        ],
+        &[
+            daily_usage_by_domain::DATE,
+            daily_usage_by_domain::USER_ID,
+            daily_usage_by_domain::DOMAIN,
+        ],
+        &[
+            &format!(
+                "{cl}={cl}+excluded.{cl}",
+                cl = daily_usage_by_domain::CLOSED_MILLIS
+            ),
+            &format!("{}=0", daily_usage_by_domain::OPEN_MILLIS),
+        ],
         5,
         p,
     )
