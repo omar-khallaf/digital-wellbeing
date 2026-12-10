@@ -4,8 +4,8 @@ use gpui::prelude::*;
 use gpui::*;
 use gpui_component::v_flex;
 
-use crate::app::App as GuiApp;
 use crate::components::Card;
+use crate::policies::PoliciesScreen;
 use crate::theme;
 
 use crate::policies::domain::{PoliciesViewModel, PolicyTarget};
@@ -26,16 +26,18 @@ use form_body::FormBody;
 use schedule::ScheduleSection;
 
 #[cfg(feature = "gui-gpui")]
-impl GuiApp {
+impl PoliciesScreen {
     /// The editor form (create/edit). Uses gpui_component Button controls;
-    /// Save/Delete persist through the daemon client.
+    /// Save/Delete persist through the daemon client. Called directly
+    /// from this entity's own `Render` (same entity — no slot needed);
+    /// leaves receive a weak handle and upgrade it only in handlers.
     pub fn render_editor(
         &self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
         vm: &Arc<PoliciesViewModel>,
-        entity: Entity<Self>,
     ) -> AnyElement {
+        let screen = cx.weak_entity();
         let (target, target_label, form) = match &self.policy_edit {
             Some((t, f)) => {
                 let label = match t {
@@ -90,7 +92,7 @@ impl GuiApp {
             )
             .child(RenderOnce::render(
                 FormBody {
-                    entity: entity.clone(),
+                    screen: screen.clone(),
                     form: form.clone(),
                     vm: vm.clone(),
                     target: target.clone(),
@@ -98,22 +100,10 @@ impl GuiApp {
                     is_cat_target,
                     is_domain_target,
                     show_time_limit,
-                    app_class_input: self
-                        .app_class_input
-                        .clone()
-                        .expect("app_class_input not initialized"),
-                    domain_input: self
-                        .domain_input
-                        .clone()
-                        .expect("domain_input not initialized"),
-                    time_limit_input: self
-                        .time_limit_input
-                        .clone()
-                        .expect("time_limit_input not initialized"),
-                    priority_input: self
-                        .priority_input
-                        .clone()
-                        .expect("priority_input not initialized"),
+                    app_class_input: self.app_class_input.clone(),
+                    domain_input: self.domain_input.clone(),
+                    time_limit_input: self.time_limit_input.clone(),
+                    priority_input: self.priority_input.clone(),
                 },
                 window,
                 cx,
@@ -131,31 +121,19 @@ impl GuiApp {
             })
             .child(RenderOnce::render(
                 ScheduleSection {
-                    entity: entity.clone(),
+                    screen: screen.clone(),
                     form: form.clone(),
-                    schedule_start_hour: self
-                        .schedule_start_hour
-                        .clone()
-                        .expect("schedule inputs not initialized"),
-                    schedule_start_minute: self
-                        .schedule_start_minute
-                        .clone()
-                        .expect("schedule inputs not initialized"),
-                    schedule_end_hour: self
-                        .schedule_end_hour
-                        .clone()
-                        .expect("schedule inputs not initialized"),
-                    schedule_end_minute: self
-                        .schedule_end_minute
-                        .clone()
-                        .expect("schedule inputs not initialized"),
+                    schedule_start_hour: self.schedule_start_hour.clone(),
+                    schedule_start_minute: self.schedule_start_minute.clone(),
+                    schedule_end_hour: self.schedule_end_hour.clone(),
+                    schedule_end_minute: self.schedule_end_minute.clone(),
                 },
                 window,
                 cx,
             ))
             .child(RenderOnce::render(
                 SaveDeleteButtons {
-                    entity: entity.clone(),
+                    screen,
                     policy_edit_id: self.policy_edit_id,
                 },
                 window,

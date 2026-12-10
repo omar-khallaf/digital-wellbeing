@@ -37,6 +37,6 @@ impl PoliciesViewModel {
         self.categories = Arc::from(data.categories.as_slice());
         self.policies = data.policies.clone();
         self.validation_errors.clear();
-        // selected_policy: preserved (UI state set by App.policy_edit).
+        // selected_policy: preserved (UI state set by PoliciesScreen).
     }
 }

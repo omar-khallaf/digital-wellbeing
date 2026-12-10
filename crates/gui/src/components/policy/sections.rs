@@ -7,9 +7,8 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::h_flex;
 use gpui_component::scroll::ScrollableMask;
 
-use crate::app::App as GuiApp;
 use crate::components::{Card, List, ListState};
-use crate::policies::{PolicyConfigForm, PolicyTarget};
+use crate::policies::PoliciesScreen;
 use crate::theme::{self, rad, sp};
 
 use super::PolListDelegate;
@@ -17,12 +16,12 @@ use super::PolListDelegate;
 /// Header bar: "N policies configured" count + "New Policy" primary button.
 pub struct PolicyHeader {
     pub count: usize,
-    pub entity: Entity<GuiApp>,
+    pub screen: WeakEntity<PoliciesScreen>,
 }
 
 impl RenderOnce for PolicyHeader {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let entity = self.entity.clone();
+        let screen = self.screen.clone();
         h_flex()
             .justify_between()
             .items_center()
@@ -36,16 +35,12 @@ impl RenderOnce for PolicyHeader {
                 Button::new("new-policy")
                     .label("New Policy")
                     .primary()
-                    .on_click(move |_, _window, app| {
-                        entity.update(app, |this, cx2| {
-                            this.policy_edit_id = None;
-                            this.policy_edit =
-                                Some((PolicyTarget::Any, PolicyConfigForm::default()));
-                            if let Some(vm) = this.policies_vm_mut() {
-                                vm.validation_errors.clear();
-                            }
-                            cx2.notify();
-                        });
+                    .on_click(move |_, window, app| {
+                        if let Some(screen) = screen.upgrade() {
+                            screen.update(app, |this, cx2| {
+                                this.new_policy(window, cx2);
+                            });
+                        }
                     }),
             )
     }

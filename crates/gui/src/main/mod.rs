@@ -25,7 +25,7 @@ use tokio::sync::watch;
 use tracing::info;
 use wellbeing_core::DateRange;
 
-use wellbeing_gui::app::{App, AppState, RenderMode, Tab, arc_payload_changed};
+use wellbeing_gui::app::{App, AppState, RenderMode, Tab};
 use wellbeing_gui::dashboard::data::{
     DashboardRepo, FlowState as DashFlowState, spawn_dashboard_flow,
 };
@@ -33,6 +33,7 @@ use wellbeing_gui::dashboard::{DashboardScreen, DashboardViewModel};
 use wellbeing_gui::dbus;
 use wellbeing_gui::dbus::BusManager;
 use wellbeing_gui::dbus::DaemonPresenceEvent;
+use wellbeing_gui::policies::PoliciesScreen;
 use wellbeing_gui::policies::PoliciesViewModel;
 use wellbeing_gui::policies::data::{PoliciesRepo, spawn_policies_flow};
 use wellbeing_gui::reports::data::{FlowState as RepFlowState, ReportsRepo, spawn_reports_flow};
@@ -197,44 +198,30 @@ async fn main() {
                     )
                 });
 
+                // Policies screen entity: same shape — owns its VM
+                // receiver, list, editor state/inputs, repository,
+                // and its refresh sender.
+                let policies_view = cx.new(|cx| {
+                    PoliciesScreen::new(
+                        pol_vm_rx,
+                        policies_repo,
+                        pol_refresh_tx.clone(),
+                        window,
+                        cx,
+                    )
+                });
+
                 let app_view = cx.new(|cx| {
-                    let mut a = App::new(state.clone(), dashboard_view, reports_view, cx);
-                    a.set_policies_repo(policies_repo);
-                    a.set_pol_refresh_tx(pol_refresh_tx.clone());
+                    let mut a = App::new(
+                        state.clone(),
+                        dashboard_view,
+                        reports_view,
+                        policies_view,
+                        cx,
+                    );
                     a.set_dash_refresh_tx(dash_refresh_tx.clone());
                     a
                 });
-
-                // ── Remaining per-screen ViewModel receiver ───────────────
-                // Policies watches its own watch::channel and applies the
-                // latest VM directly to the App entity (R3 moves this into
-                // `PoliciesScreen`). .detach() means the task self-cleans
-                // when the window closes.
-
-                // Per-screen receivers: payloads are `Arc<VM>`, so the
-                // no-op gate is pointer identity (`Arc::ptr_eq`) instead
-                // of a deep VM equality walk + clone, and only the
-                // changed screen's lists sync. `borrow_and_update().clone()`
-                // on `Option<Arc<VM>>` is a refcount bump.
-
-                // Policies receiver.
-                let entity = app_view.clone();
-                let mut rx = pol_vm_rx.clone();
-                let mut prev_vm: Option<Arc<PoliciesViewModel>> = None;
-                cx.spawn(async move |cx| {
-                    while tokio::task::unconstrained(rx.changed()).await.is_ok() {
-                        let vm = rx.borrow_and_update().clone();
-                        if arc_payload_changed(&prev_vm, &vm) {
-                            prev_vm = vm.clone();
-                            entity.update(cx, |app, cx| {
-                                app.set_policies_vm(vm);
-                                app.sync_policies(cx);
-                                cx.notify();
-                            });
-                        }
-                    }
-                })
-                .detach();
 
                 // ── Initial refresh triggers (AFTER receivers registered) ──
                 // Send AFTER receivers are spawned so the initial VM is not missed.

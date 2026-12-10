@@ -1,5 +1,6 @@
-//! App entity — the top-level GPUI view that owns tab state, input entities,
-//! and stores the latest ViewModels received from background flows.
+//! App entity — the top-level GPUI shell view that owns tab state
+//! and embeds the three per-screen entities (dashboard, reports,
+//! policies), each of which owns its VM, lists, inputs, and receiver.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -7,18 +8,12 @@ use std::sync::atomic::Ordering;
 use gpui::prelude::*;
 use gpui::*;
 
-use gpui_component::input::{InputEvent, InputState, NumberInputEvent, StepAction};
-use gpui_component::list::ListState;
-
-use wellbeing_core::AppClass;
-
 use super::domain::{AppState, Tab};
-use crate::components::PolListDelegate;
 use crate::dashboard;
 use crate::policies;
 use crate::reports;
 
-/// Top-level app view — the single GPUI entity for the entire window.
+/// Top-level app shell — routing and status chrome only.
 pub struct App {
     pub(crate) active_tab: Tab,
     pub(crate) state: Arc<AppState>,
@@ -30,48 +25,19 @@ pub struct App {
     /// Shell embeds it as a child element; tab activation reaches it
     /// only through its `request_refresh` method, never render.
     pub(crate) reports: Entity<reports::ReportsScreen>,
+    /// Policies screen entity (owns its VM, list, editor state and
+    /// inputs, repository, refresh sender, receiver).
+    /// Shell embeds it as a child element; tab activation reaches it
+    /// only through its `request_refresh` method, never render.
+    pub(crate) policies: Entity<policies::PoliciesScreen>,
     /// Shell copy of the dashboard bridge flag, kept fresh by observing
     /// the dashboard entity (sidebar footer only — repaint scoped to
     /// the shell, and only when the flag actually flips).
     pub(crate) bridge_connected: bool,
     _dashboard_sub: gpui::Subscription,
-    pub(crate) policies_vm: Option<Arc<policies::PoliciesViewModel>>,
-    /// Live editing state for the policy editor (target + form).
-    pub(crate) policy_edit: Option<(policies::PolicyTarget, policies::PolicyConfigForm)>,
-    /// Policy id currently being edited (None = creating new).
-    pub(crate) policy_edit_id: Option<wellbeing_core::PolicyId>,
-    /// Track last synced policy id to avoid resetting inputs on every render.
-    pub(crate) last_synced_policy_edit_id: Option<wellbeing_core::PolicyId>,
-    pub(crate) time_limit_input: Option<Entity<InputState>>,
-    pub(crate) app_class_input: Option<Entity<InputState>>,
-    pub(crate) domain_input: Option<Entity<InputState>>,
-    pub(crate) priority_input: Option<Entity<InputState>>,
-    pub(crate) schedule_start_hour: Option<Entity<InputState>>,
-    pub(crate) schedule_start_minute: Option<Entity<InputState>>,
-    pub(crate) schedule_end_hour: Option<Entity<InputState>>,
-    pub(crate) schedule_end_minute: Option<Entity<InputState>>,
-    /// Held gpui Task for in-flight policy save/delete operations.
-    /// Kept alive until the D-Bus call completes — dropping it would cancel.
-    pub(crate) policy_task: Option<gpui::Task<()>>,
-
-    // ── InputState event subscriptions (kept alive to receive events) ──
-    _policy_time_limit_sub: Option<gpui::Subscription>,
-    _policy_app_class_sub: Option<gpui::Subscription>,
-    _policy_domain_sub: Option<gpui::Subscription>,
-    _policy_priority_sub: Option<gpui::Subscription>,
-
-    /// Repository for policy CRUD operations (injected from main).
-    pub(crate) policies_repo: Option<crate::policies::data::PoliciesRepo>,
-    /// Broadcast sender to trigger the policies background flow refresh.
-    pub(crate) pol_refresh_tx: Option<tokio::sync::broadcast::Sender<()>>,
     /// Broadcast sender to trigger the dashboard background flow refresh
     /// (activation catch-up on tab switch).
     pub(crate) dash_refresh_tx: Option<tokio::sync::broadcast::Sender<()>>,
-
-    // ── gpui-component `List` state entities ────────────────────────────
-    // Lazily initialised during the first `render()` pass, then reused.
-    // Policies (dashboard/reports lists live on their screen entities).
-    pub(crate) pol_list: Option<Entity<ListState<PolListDelegate>>>,
 }
 
 impl App {
@@ -79,6 +45,7 @@ impl App {
         state: Arc<AppState>,
         dashboard: Entity<dashboard::DashboardScreen>,
         reports: Entity<reports::ReportsScreen>,
+        policies: Entity<policies::PoliciesScreen>,
         cx: &mut Context<'_, Self>,
     ) -> Self {
         // Keep the shell's bridge flag fresh without taking dashboard
@@ -102,30 +69,10 @@ impl App {
             state,
             dashboard,
             reports,
+            policies,
             bridge_connected,
             _dashboard_sub,
-            policies_vm: None,
-            policy_edit: None,
-            policy_edit_id: None,
-            last_synced_policy_edit_id: None,
-            time_limit_input: None,
-            app_class_input: None,
-            domain_input: None,
-            priority_input: None,
-            schedule_start_hour: None,
-            schedule_start_minute: None,
-            schedule_end_hour: None,
-            schedule_end_minute: None,
-            policy_task: None,
-            _policy_time_limit_sub: None,
-            _policy_app_class_sub: None,
-            _policy_domain_sub: None,
-            _policy_priority_sub: None,
-            policies_repo: None,
-            pol_refresh_tx: None,
             dash_refresh_tx: None,
-
-            pol_list: None,
         }
     }
 
@@ -142,47 +89,23 @@ impl App {
                     let _ = tx.send(());
                 }
             }
-            Tab::Policies => {
-                if let Some(tx) = &self.pol_refresh_tx {
-                    let _ = tx.send(());
-                }
-            }
-            // Reports owns its refresh sender; activation catch-up goes
-            // through the screen entity (event handler, never render).
+            // Reports and policies own their refresh senders;
+            // activation catch-up goes through the screen entities
+            // (event handler, never render).
             Tab::Reports => {
                 self.reports
+                    .update(cx, |screen, _cx| screen.request_refresh());
+            }
+            Tab::Policies => {
+                self.policies
                     .update(cx, |screen, _cx| screen.request_refresh());
             }
         }
         cx.notify();
     }
 
-    /// Mutable access to the policies VM with copy-on-write: the VM is
-    /// shared as `Arc` for cheap per-render threading, so editor
-    /// mutations (validation errors) clone-on-write only when another
-    /// `Arc` reference is still live.
-    pub(crate) fn policies_vm_mut(&mut self) -> Option<&mut policies::PoliciesViewModel> {
-        self.policies_vm.as_mut().map(Arc::make_mut)
-    }
-
-    pub fn set_policy_task(&mut self, task: gpui::Task<()>) {
-        self.policy_task = Some(task);
-    }
-
-    pub fn set_policies_repo(&mut self, repo: crate::policies::data::PoliciesRepo) {
-        self.policies_repo = Some(repo);
-    }
-
-    pub fn set_pol_refresh_tx(&mut self, tx: tokio::sync::broadcast::Sender<()>) {
-        self.pol_refresh_tx = Some(tx);
-    }
-
     pub fn set_dash_refresh_tx(&mut self, tx: tokio::sync::broadcast::Sender<()>) {
         self.dash_refresh_tx = Some(tx);
-    }
-
-    pub fn set_policies_vm(&mut self, vm: Option<Arc<crate::policies::PoliciesViewModel>>) {
-        self.policies_vm = vm;
     }
 
     pub(crate) fn mode_label(&self) -> &'static str {
@@ -216,266 +139,6 @@ impl App {
             ("Bridge connected", true)
         } else {
             ("Bridge not connected", false)
-        }
-    }
-
-    /// Ensure policy-editor InputState entities exist; call from `render()`.
-    ///
-    /// Precondition: `self.policy_edit.is_some()` (caller checks first).
-    ///
-    /// Creates InputState entities lazily (once per editor open).  Initial
-    /// value sync happens inside `cx.new` at creation time — no separate
-    /// `entity.update` + notify during render.
-    ///
-    /// When the user switches to a different policy while the editor is
-    /// already open, `needs_sync` is true and the existing InputState values
-    /// are replaced via `entity.update(cx, …)`.  This ONE extra flush per
-    /// policy switch is unavoidable (the InputState owns its value, and the
-    /// form state changed behind it).
-    pub(crate) fn ensure_policy_editor_inputs(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some((target, form)) = &self.policy_edit else {
-            self.time_limit_input = None;
-            self.app_class_input = None;
-            self.domain_input = None;
-            self.priority_input = None;
-            self._policy_time_limit_sub = None;
-            self._policy_app_class_sub = None;
-            self._policy_domain_sub = None;
-            self._policy_priority_sub = None;
-            return;
-        };
-        let is_domain_target = matches!(target, policies::PolicyTarget::Domain(_));
-        let needs_sync = self.last_synced_policy_edit_id != self.policy_edit_id
-            && self.time_limit_input.is_some();
-
-        // ── Time-limit input ────────────────────────────────────────────
-        if self.time_limit_input.is_none() {
-            let desired = form.time_limit_minutes.to_string();
-            let entity: Entity<InputState> = cx.new(|cx| {
-                let mut s = InputState::new(window, cx).submit_on_enter(true);
-                s.set_value(desired, window, cx);
-                s
-            });
-            self._policy_time_limit_sub = Some(cx.subscribe_in(
-                &entity,
-                window,
-                |this: &mut App,
-                 state: &Entity<InputState>,
-                 event: &NumberInputEvent,
-                 window: &mut Window,
-                 cx: &mut Context<'_, App>| {
-                    match event {
-                        NumberInputEvent::Step(StepAction::Increment) => {
-                            let cur = state.read(cx).value().parse::<i64>().unwrap_or(0);
-                            let new_val = cur + 1;
-                            state.update(cx, |input, cx| {
-                                input.set_value(new_val.to_string(), window, cx);
-                            });
-                            if let Some((_, ref mut form)) = this.policy_edit {
-                                form.time_limit_minutes = new_val;
-                            }
-                        }
-                        NumberInputEvent::Step(StepAction::Decrement) => {
-                            let cur = state.read(cx).value().parse::<i64>().unwrap_or(0);
-                            let new_val = (cur - 1).max(0);
-                            state.update(cx, |input, cx| {
-                                input.set_value(new_val.to_string(), window, cx);
-                            });
-                            if let Some((_, ref mut form)) = this.policy_edit {
-                                form.time_limit_minutes = new_val;
-                            }
-                        }
-                    }
-                },
-            ));
-            self.time_limit_input = Some(entity);
-            // Mark synced: the `cx.new` callback already pushed the correct
-            // value into the InputState, so the first render is correct.
-            self.last_synced_policy_edit_id = self.policy_edit_id;
-        }
-
-        // ── App-class input ─────────────────────────────────────────────
-        if self.app_class_input.is_none() {
-            let desired = form.app_class.to_string();
-            let entity = cx.new(|cx| {
-                let mut s = InputState::new(window, cx).placeholder("e.g. firefox, kitty, Code");
-                if !desired.is_empty() {
-                    s.set_value(desired, window, cx);
-                }
-                s
-            });
-            self._policy_app_class_sub = Some(cx.subscribe(
-                &entity,
-                |this: &mut App,
-                 state: Entity<InputState>,
-                 event: &InputEvent,
-                 cx: &mut Context<'_, App>| {
-                    if let InputEvent::Change = event {
-                        let val = state.read(cx).value().to_string();
-                        if let Some((_, ref mut form)) = this.policy_edit {
-                            form.app_class =
-                                AppClass::new(&val).unwrap_or_else(|_| form.app_class.clone());
-                        }
-                    }
-                },
-            ));
-            self.app_class_input = Some(entity);
-            self.last_synced_policy_edit_id = self.policy_edit_id;
-        }
-
-        // ── Domain input ────────────────────────────────────────────────
-        // Prefilled only when the editor opens on a Domain target, so an
-        // existing domain pattern round-trips; otherwise starts empty.
-        if self.domain_input.is_none() {
-            let desired = if is_domain_target {
-                form.domain.to_string()
-            } else {
-                String::new()
-            };
-            let entity = cx.new(|cx| {
-                let mut s =
-                    InputState::new(window, cx).placeholder("e.g. youtube.com, *.example.com");
-                if !desired.is_empty() {
-                    s.set_value(desired, window, cx);
-                }
-                s
-            });
-            self._policy_domain_sub = Some(cx.subscribe(
-                &entity,
-                |this: &mut App,
-                 state: Entity<InputState>,
-                 event: &InputEvent,
-                 cx: &mut Context<'_, App>| {
-                    if let InputEvent::Change = event {
-                        let val = state.read(cx).value().to_string();
-                        if let Ok(pattern) = wellbeing_core::DomainPattern::new(&val)
-                            && let Some((_, ref mut form)) = this.policy_edit
-                        {
-                            form.domain = pattern;
-                        }
-                    }
-                },
-            ));
-            self.domain_input = Some(entity);
-            self.last_synced_policy_edit_id = self.policy_edit_id;
-        }
-
-        // ── Priority input ──────────────────────────────────────────────
-        if self.priority_input.is_none() {
-            let desired = form.priority.to_string();
-            let entity: Entity<InputState> = cx.new(|cx| {
-                let mut s = InputState::new(window, cx).submit_on_enter(true);
-                s.set_value(desired, window, cx);
-                s
-            });
-            self._policy_priority_sub = Some(cx.subscribe_in(
-                &entity,
-                window,
-                |this: &mut App,
-                 state: &Entity<InputState>,
-                 event: &NumberInputEvent,
-                 window: &mut Window,
-                 cx: &mut Context<'_, App>| {
-                    match event {
-                        NumberInputEvent::Step(StepAction::Increment) => {
-                            let cur = state.read(cx).value().parse::<i64>().unwrap_or(100);
-                            let new_val = cur + 1;
-                            state.update(cx, |input, cx| {
-                                input.set_value(new_val.to_string(), window, cx);
-                            });
-                            if let Some((_, ref mut form)) = this.policy_edit {
-                                form.priority = new_val;
-                            }
-                        }
-                        NumberInputEvent::Step(StepAction::Decrement) => {
-                            let cur = state.read(cx).value().parse::<i64>().unwrap_or(100);
-                            let new_val = (cur - 1).max(1);
-                            state.update(cx, |input, cx| {
-                                input.set_value(new_val.to_string(), window, cx);
-                            });
-                            if let Some((_, ref mut form)) = this.policy_edit {
-                                form.priority = new_val;
-                            }
-                        }
-                    }
-                },
-            ));
-            self.priority_input = Some(entity);
-            self.last_synced_policy_edit_id = self.policy_edit_id;
-        }
-
-        // ── Re-sync when user switches to a different policy ────────────
-        // This path runs ONCE per policy switch.  The `entity.update` here
-        // does call `set_value` → `cx.notify()` on the InputState, which
-        // triggers one extra render frame.  Acceptable — it's a user-initiated
-        // action, not a loop.
-        if needs_sync {
-            if let Some(ref entity) = self.time_limit_input {
-                let desired = form.time_limit_minutes.to_string();
-                entity.update(cx, |state, cx| {
-                    if state.value() != desired.as_str() {
-                        state.set_value(desired, window, cx);
-                    }
-                });
-            }
-            if let Some(ref entity) = self.app_class_input {
-                let desired = form.app_class.to_string();
-                entity.update(cx, |state, cx| {
-                    if state.value() != desired.as_str() {
-                        state.set_value(desired, window, cx);
-                    }
-                });
-            }
-            if let Some(ref entity) = self.domain_input
-                && matches!(
-                    self.policy_edit.as_ref().map(|(t, _)| t),
-                    Some(policies::PolicyTarget::Domain(_))
-                )
-            {
-                let desired = form.domain.to_string();
-                entity.update(cx, |state, cx| {
-                    if state.value() != desired.as_str() {
-                        state.set_value(desired, window, cx);
-                    }
-                });
-            }
-            if let Some(ref entity) = self.priority_input {
-                let desired = form.priority.to_string();
-                entity.update(cx, |state, cx| {
-                    if state.value() != desired.as_str() {
-                        state.set_value(desired, window, cx);
-                    }
-                });
-            }
-            self.last_synced_policy_edit_id = self.policy_edit_id;
-        }
-    }
-
-    /// Ensure policy-schedule InputState entities exist; call from `render()`.
-    pub(crate) fn ensure_policy_schedule_inputs(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if self.schedule_start_hour.is_none() {
-            let entity = cx.new(|cx| InputState::new(window, cx).placeholder("0-23"));
-            self.schedule_start_hour = Some(entity);
-        }
-        if self.schedule_start_minute.is_none() {
-            let entity = cx.new(|cx| InputState::new(window, cx).placeholder("0-59"));
-            self.schedule_start_minute = Some(entity);
-        }
-        if self.schedule_end_hour.is_none() {
-            let entity = cx.new(|cx| InputState::new(window, cx).placeholder("0-23"));
-            self.schedule_end_hour = Some(entity);
-        }
-        if self.schedule_end_minute.is_none() {
-            let entity = cx.new(|cx| InputState::new(window, cx).placeholder("0-59"));
-            self.schedule_end_minute = Some(entity);
         }
     }
 }

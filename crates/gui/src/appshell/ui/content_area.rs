@@ -6,13 +6,11 @@ use crate::appshell::data::App;
 use crate::appshell::domain::Tab;
 use crate::theme::sp;
 
-use super::content::PoliciesContent;
-
 impl App {
     pub(crate) fn content_area(
         &mut self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
+        _window: &mut Window,
+        _cx: &mut Context<'_, Self>,
         active_tab: Tab,
     ) -> AnyElement {
         div()
@@ -26,26 +24,7 @@ impl App {
                 "chart-appear-scope",
                 match active_tab {
                     Tab::Dashboard => self.dashboard.clone().into_any_element(),
-                    Tab::Policies => {
-                        let entity = cx.entity();
-                        let vm = self.policies_vm.clone();
-                        let pol_list = self.pol_list.clone();
-                        let editor_slot = vm.as_ref().map(|vm| {
-                            self.render_editor(window, cx, vm, entity.clone())
-                                .into_any_element()
-                        });
-                        RenderOnce::render(
-                            PoliciesContent {
-                                vm,
-                                pol_list,
-                                entity,
-                                editor_slot,
-                            },
-                            window,
-                            cx,
-                        )
-                        .into_any_element()
-                    }
+                    Tab::Policies => self.policies.clone().into_any_element(),
                     Tab::Reports => self.reports.clone().into_any_element(),
                 },
             ))

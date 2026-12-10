@@ -10,15 +10,14 @@ use gpui_component::IndexPath;
 use gpui_component::{h_flex, v_flex};
 use std::sync::Arc;
 
-use crate::app::App as GuiApp;
-use crate::policies::{PolicyConfigForm, PolicyTarget};
+use crate::policies::{PoliciesScreen, PolicyConfigForm, PolicyTarget};
 use crate::theme::{self, sp};
 
 use super::{ListDelegate, ListItem, ListState};
 
 /// Delegate for the Policies list with sections per target type.
 pub struct PolListDelegate {
-    pub app_entity: Entity<GuiApp>,
+    pub screen: WeakEntity<PoliciesScreen>,
     pub policies: Arc<Vec<wellbeing_core::PolicyData>>,
     pub selected_id: Option<wellbeing_core::PolicyId>,
 }
@@ -112,7 +111,7 @@ impl ListDelegate for PolListDelegate {
         };
 
         let is_selected = self.selected_id == Some(p.id);
-        let app_entity = self.app_entity.clone();
+        let screen = self.screen.clone();
         let pid = p.id;
         let effect = p.effect;
         let target_type = p.target_type;
@@ -170,49 +169,38 @@ impl ListDelegate for PolListDelegate {
             ListItem::new(format!("policy-{}", pid.0))
                 .selected(is_selected)
                 .child(content)
-                .on_click(move |_, _window, app| {
-                    app_entity.update(app, |this, cx| {
-                        if let Some(vm) = this.policies_vm_mut() {
-                            vm.validation_errors.clear();
+                .on_click(move |_, window, app| {
+                    let tgt = match target_type {
+                        wellbeing_core::TargetType::Category => {
+                            PolicyTarget::Category(wellbeing_core::Category::from_name(&cat_name))
                         }
-                        if this.policy_edit_id == Some(pid) {
-                            this.policy_edit_id = None;
-                            this.policy_edit = None;
-                            cx.notify();
-                            return;
+                        wellbeing_core::TargetType::Domain => {
+                            PolicyTarget::Domain(domain_pat.clone())
                         }
-                        this.policy_edit_id = Some(pid);
-                        let tgt = match target_type {
-                            wellbeing_core::TargetType::Category => PolicyTarget::Category(
-                                wellbeing_core::Category::from_name(&cat_name),
-                            ),
-                            wellbeing_core::TargetType::Domain => {
-                                PolicyTarget::Domain(domain_pat.clone())
-                            }
-                            wellbeing_core::TargetType::Any => PolicyTarget::Any,
-                            wellbeing_core::TargetType::App => PolicyTarget::App(app_class.clone()),
-                        };
-                        this.policy_edit = Some((
-                            tgt,
-                            PolicyConfigForm {
-                                kind: match effect {
-                                    wellbeing_core::Effect::Allow => "Allow".into(),
-                                    wellbeing_core::Effect::Block => "Block".into(),
-                                    wellbeing_core::Effect::TimeLimit => "TimeLimit".into(),
-                                    wellbeing_core::Effect::Notify => "Notify".into(),
-                                },
-                                time_limit_minutes: tls,
-                                schedule_json: schedule.clone(),
-                                schedules: serde_json::from_str(&schedule).unwrap_or_default(),
-                                app_class: app_class.clone(),
-                                domain: domain_pat.clone(),
-                                category: wellbeing_core::Category::from_name(&cat_name),
-                                priority,
-                                schedule_new_day_mask: 0x7F,
-                            },
-                        ));
-                        cx.notify();
-                    });
+                        wellbeing_core::TargetType::Any => PolicyTarget::Any,
+                        wellbeing_core::TargetType::App => PolicyTarget::App(app_class.clone()),
+                    };
+                    let form = PolicyConfigForm {
+                        kind: match effect {
+                            wellbeing_core::Effect::Allow => "Allow".into(),
+                            wellbeing_core::Effect::Block => "Block".into(),
+                            wellbeing_core::Effect::TimeLimit => "TimeLimit".into(),
+                            wellbeing_core::Effect::Notify => "Notify".into(),
+                        },
+                        time_limit_minutes: tls,
+                        schedule_json: schedule.clone(),
+                        schedules: serde_json::from_str(&schedule).unwrap_or_default(),
+                        app_class: app_class.clone(),
+                        domain: domain_pat.clone(),
+                        category: wellbeing_core::Category::from_name(&cat_name),
+                        priority,
+                        schedule_new_day_mask: 0x7F,
+                    };
+                    if let Some(screen) = screen.upgrade() {
+                        screen.update(app, |this, cx| {
+                            this.toggle_policy_selection(pid, tgt, form, window, cx);
+                        });
+                    }
                 }),
         )
     }

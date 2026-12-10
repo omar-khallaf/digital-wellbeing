@@ -7,14 +7,14 @@ use gpui_component::{h_flex, v_flex};
 
 use wellbeing_core::TimeWindow;
 
-use crate::app::App as GuiApp;
+use crate::policies::PoliciesScreen;
 use crate::theme;
 
 use crate::policies::domain::PolicyConfigForm;
 
 #[cfg(feature = "gui-gpui")]
 pub(crate) struct ScheduleSection {
-    pub entity: Entity<GuiApp>,
+    pub screen: WeakEntity<PoliciesScreen>,
     pub form: PolicyConfigForm,
     pub schedule_start_hour: Entity<InputState>,
     pub schedule_start_minute: Entity<InputState>,
@@ -25,7 +25,7 @@ pub(crate) struct ScheduleSection {
 #[cfg(feature = "gui-gpui")]
 impl RenderOnce for ScheduleSection {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let entity = self.entity;
+        let screen = self.screen;
         let form = self.form;
         let schedule_start_hour = self.schedule_start_hour;
         let schedule_start_minute = self.schedule_start_minute;
@@ -60,7 +60,7 @@ impl RenderOnce for ScheduleSection {
                 let start = format!("{:02}:{:02}", w.start_minute / 60, w.start_minute % 60);
                 let end = format!("{:02}:{:02}", w.end_minute / 60, w.end_minute % 60);
                 let remove_idx = idx;
-                let entity = entity.clone();
+                let screen = screen.clone();
                 h_flex()
                     .gap_2()
                     .items_center()
@@ -71,19 +71,16 @@ impl RenderOnce for ScheduleSection {
                             .child(format!("{label}  {start} → {end}")),
                     )
                     .child({
-                        let entity = entity.clone();
+                        let screen = screen.clone();
                         Button::new(format!("rm-sched-{idx}"))
                             .label("×")
                             .danger()
                             .on_click(move |_, _window, app| {
-                                entity.update(app, |this, cx2| {
-                                    if let Some((_, ref mut f)) = this.policy_edit
-                                        && remove_idx < f.schedules.len()
-                                    {
-                                        f.schedules.remove(remove_idx);
-                                    }
-                                    cx2.notify();
-                                });
+                                if let Some(screen) = screen.upgrade() {
+                                    screen.update(app, |this, cx2| {
+                                        this.remove_schedule_window(remove_idx, cx2);
+                                    });
+                                }
                             })
                     })
                     .into_any_element()
@@ -110,17 +107,16 @@ impl RenderOnce for ScheduleSection {
             .map(|(i, label)| {
                 let bit = 1u8 << i;
                 let is_set = current_day_mask & bit != 0;
-                let entity = entity.clone();
+                let screen = screen.clone();
                 Button::new(format!("day-toggle-{i}"))
                     .label(*label)
                     .when(is_set, |b| b.primary())
                     .on_click(move |_, _window, app| {
-                        entity.update(app, |this, cx2| {
-                            if let Some((_, ref mut f)) = this.policy_edit {
-                                f.schedule_new_day_mask ^= bit;
-                            }
-                            cx2.notify();
-                        });
+                        if let Some(screen) = screen.upgrade() {
+                            screen.update(app, |this, cx2| {
+                                this.toggle_day_mask(bit, cx2);
+                            });
+                        }
                     })
                     .into_any_element()
             })
@@ -160,61 +156,89 @@ impl RenderOnce for ScheduleSection {
                     .child(div().w(px(50.0)).child(Input::new(&schedule_end_minute))),
             )
             .child({
-                let entity = entity.clone();
+                let screen = screen.clone();
                 Button::new("add-schedule-window")
                     .label("Add Window")
                     .on_click(move |_, _window, app| {
-                        let (sh, sm, eh, em, dm) = {
-                            let me = entity.read(app);
-                            let sh = me
-                                .schedule_start_hour
-                                .as_ref()
-                                .and_then(|e| e.read(app).value().parse::<u16>().ok())
-                                .unwrap_or(0)
-                                .min(23);
-                            let sm = me
-                                .schedule_start_minute
-                                .as_ref()
-                                .and_then(|e| e.read(app).value().parse::<u16>().ok())
-                                .unwrap_or(0)
-                                .min(59);
-                            let eh = me
-                                .schedule_end_hour
-                                .as_ref()
-                                .and_then(|e| e.read(app).value().parse::<u16>().ok())
-                                .unwrap_or(0)
-                                .min(23);
-                            let em = me
-                                .schedule_end_minute
-                                .as_ref()
-                                .and_then(|e| e.read(app).value().parse::<u16>().ok())
-                                .unwrap_or(0)
-                                .min(59);
-                            let dm = me
-                                .policy_edit
-                                .as_ref()
-                                .map(|(_, f)| f.schedule_new_day_mask)
-                                .unwrap_or(0x7F);
-                            (sh, sm, eh, em, dm)
-                        };
-                        entity.update(app, |this, cx2| {
-                            let start_minute = sh * 60 + sm;
-                            let end_minute = eh * 60 + em;
-                            if start_minute == end_minute {
-                                return;
-                            }
-                            if let Some((_, ref mut f)) = this.policy_edit {
-                                f.schedules.push(TimeWindow {
-                                    start_minute,
-                                    end_minute,
-                                    day_mask: dm,
-                                });
-                                f.schedule_new_day_mask = 0x7F;
-                            }
-                            cx2.notify();
-                        });
+                        if let Some(screen) = screen.upgrade() {
+                            screen.update(app, |this, cx2| {
+                                this.add_schedule_window(cx2);
+                            });
+                        }
                     })
             })
             .into_any_element()
+    }
+}
+
+impl PoliciesScreen {
+    /// Schedule remove-button click: drop one window by index.
+    pub(crate) fn remove_schedule_window(&mut self, remove_idx: usize, cx: &mut Context<'_, Self>) {
+        if let Some((_, ref mut f)) = self.policy_edit
+            && remove_idx < f.schedules.len()
+        {
+            f.schedules.remove(remove_idx);
+        }
+        cx.notify();
+    }
+
+    /// Schedule day-button click: toggle one day bit in the working mask.
+    pub(crate) fn toggle_day_mask(&mut self, bit: u8, cx: &mut Context<'_, Self>) {
+        if let Some((_, ref mut f)) = self.policy_edit {
+            f.schedule_new_day_mask ^= bit;
+        }
+        cx.notify();
+    }
+
+    /// "Add Window" click: read the four schedule inputs and append
+    /// the window; a zero-length window is a no-op (no notify).
+    pub(crate) fn add_schedule_window(&mut self, cx: &mut Context<'_, Self>) {
+        let sh = self
+            .schedule_start_hour
+            .read(cx)
+            .value()
+            .parse::<u16>()
+            .unwrap_or(0)
+            .min(23);
+        let sm = self
+            .schedule_start_minute
+            .read(cx)
+            .value()
+            .parse::<u16>()
+            .unwrap_or(0)
+            .min(59);
+        let eh = self
+            .schedule_end_hour
+            .read(cx)
+            .value()
+            .parse::<u16>()
+            .unwrap_or(0)
+            .min(23);
+        let em = self
+            .schedule_end_minute
+            .read(cx)
+            .value()
+            .parse::<u16>()
+            .unwrap_or(0)
+            .min(59);
+        let dm = self
+            .policy_edit
+            .as_ref()
+            .map(|(_, f)| f.schedule_new_day_mask)
+            .unwrap_or(0x7F);
+        let start_minute = sh * 60 + sm;
+        let end_minute = eh * 60 + em;
+        if start_minute == end_minute {
+            return;
+        }
+        if let Some((_, ref mut f)) = self.policy_edit {
+            f.schedules.push(TimeWindow {
+                start_minute,
+                end_minute,
+                day_mask: dm,
+            });
+            f.schedule_new_day_mask = 0x7F;
+        }
+        cx.notify();
     }
 }

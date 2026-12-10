@@ -4,21 +4,21 @@ use gpui_component::Disableable;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::h_flex;
 
-use wellbeing_core::AppClass;
+use wellbeing_core::{AppClass, DomainPattern};
 
-use crate::app::{App as GuiApp, RenderMode};
-use crate::policies::domain::{PoliciesViewModel, policy_input_from};
+use crate::policies::PoliciesScreen;
+use crate::policies::domain::{PolicyTarget, policy_input_from};
 
 #[cfg(feature = "gui-gpui")]
 pub(crate) struct SaveDeleteButtons {
-    pub entity: Entity<GuiApp>,
+    pub screen: WeakEntity<PoliciesScreen>,
     pub policy_edit_id: Option<wellbeing_core::PolicyId>,
 }
 
 #[cfg(feature = "gui-gpui")]
 impl RenderOnce for SaveDeleteButtons {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let entity = self.entity;
+        let screen = self.screen;
         let policy_edit_id = self.policy_edit_id;
         h_flex()
             .gap_2()
@@ -27,122 +27,13 @@ impl RenderOnce for SaveDeleteButtons {
                     .label("Save")
                     .primary()
                     .on_click({
-                        let entity = entity.clone();
+                        let screen = screen.clone();
                         move |_, _window, app| {
-                            let (tl, ai, di, pr) = {
-                                let me = entity.read(app);
-                                if me.policy_edit.is_none() {
-                                    (0i64, String::new(), String::new(), 100i64)
-                                } else {
-                                    let tl = me
-                                        .time_limit_input
-                                        .as_ref()
-                                        .and_then(|e| e.read(app).value().parse::<i64>().ok())
-                                        .unwrap_or(0);
-                                    let ai = me
-                                        .app_class_input
-                                        .as_ref()
-                                        .map(|e| e.read(app).value().to_string())
-                                        .unwrap_or_default();
-                                    let di = me
-                                        .domain_input
-                                        .as_ref()
-                                        .map(|e| e.read(app).value().to_string())
-                                        .unwrap_or_default();
-                                    let pr = me
-                                        .priority_input
-                                        .as_ref()
-                                        .and_then(|e| e.read(app).value().parse::<i64>().ok())
-                                        .unwrap_or(100);
-                                    (tl, ai, di, pr)
-                                }
-                            };
-                            let repo = entity.read(app).policies_repo.clone();
-                            let Some(repo) = repo else {
-                                return;
-                            };
-                            let is_admin = entity.read(app).state.mode == RenderMode::Admin;
-                            entity.update(app, |this, cx2| {
-                                // Domain patterns are validated at save: an
-                                // invalid pattern aborts before any spawn and
-                                // surfaces in the editor (no silent fallback).
-                                if matches!(
-                                    this.policy_edit.as_ref().map(|(t, _)| t),
-                                    Some(crate::policies::domain::PolicyTarget::Domain(_))
-                                ) {
-                                    match wellbeing_core::DomainPattern::new(&di) {
-                                        Ok(pattern) => {
-                                            if let Some((target, form)) = this.policy_edit.as_mut()
-                                            {
-                                                *target =
-                                                    crate::policies::domain::PolicyTarget::Domain(
-                                                        pattern.clone(),
-                                                    );
-                                                form.domain = pattern;
-                                            }
-                                            if let Some(vm) = this.policies_vm_mut() {
-                                                vm.validation_errors.clear();
-                                            }
-                                        }
-                                        Err(e) => {
-                                            let reason = e.to_string();
-                                            let reason = reason
-                                                .strip_prefix("invalid argument: ")
-                                                .unwrap_or(&reason);
-                                            let message = format!(
-                                                "Invalid domain pattern \"{di}\": {reason}"
-                                            );
-                                            if let Some(vm) = this.policies_vm_mut() {
-                                                vm.validation_errors = vec![message];
-                                            }
-                                            cx2.notify();
-                                            return;
-                                        }
-                                    }
-                                }
-                                if let Some((_, ref mut form)) = this.policy_edit {
-                                    form.time_limit_minutes = tl;
-                                    form.app_class = AppClass::new(&ai)
-                                        .unwrap_or_else(|_| form.app_class.clone());
-                                    form.priority = pr;
-                                    form.schedule_json = serde_json::to_string(&form.schedules)
-                                        .unwrap_or_else(|_| "[]".into());
-                                }
-                                if let Some((target, form)) = this.policy_edit.clone() {
-                                    let input = policy_input_from(target, &form);
-                                    let edit_id = this.policy_edit_id;
-                                    let task = cx2.spawn(async move |this2, cx3| {
-                                        let res = match edit_id {
-                                            Some(id) => repo.update_policy(id, input).await,
-                                            None => repo.create_policy(input).await.map(|_| ()),
-                                        };
-                                        if res.is_ok() {
-                                            if let Ok(data) = repo.fetch_all().await {
-                                                let mut vm = PoliciesViewModel {
-                                                    data: Some(data),
-                                                    is_admin,
-                                                    ..Default::default()
-                                                };
-                                                vm.recompute_derived();
-                                                let _ = this2.update(cx3, |this3, cx4| {
-                                                    this3.policies_vm =
-                                                        Some(std::sync::Arc::new(vm));
-                                                    this3.policy_edit = None;
-                                                    this3.policy_edit_id = None;
-                                                    cx4.notify();
-                                                });
-                                            } else {
-                                                let _ = this2.update(cx3, |this3, cx4| {
-                                                    this3.policy_edit = None;
-                                                    this3.policy_edit_id = None;
-                                                    cx4.notify();
-                                                });
-                                            }
-                                        }
-                                    });
-                                    this.set_policy_task(task);
-                                }
-                            });
+                            if let Some(screen) = screen.upgrade() {
+                                screen.update(app, |this, cx| {
+                                    this.save_policy(cx);
+                                });
+                            }
                         }
                     }),
             )
@@ -152,44 +43,125 @@ impl RenderOnce for SaveDeleteButtons {
                     .danger()
                     .when(policy_edit_id.is_none(), |b| b.disabled(true))
                     .on_click({
-                        let entity = entity.clone();
+                        let screen = screen.clone();
                         move |_, _window, app| {
-                            let repo = entity.read(app).policies_repo.clone();
-                            let Some(repo) = repo else {
-                                return;
-                            };
-                            let is_admin = entity.read(app).state.mode == RenderMode::Admin;
-                            entity.update(app, |this, cx2| {
-                                if let Some(id) = this.policy_edit_id {
-                                    let task = cx2.spawn(async move |this2, cx3| {
-                                        let _ = repo.delete_policy(id).await;
-                                        if let Ok(data) = repo.fetch_all().await {
-                                            let mut vm = PoliciesViewModel {
-                                                data: Some(data),
-                                                is_admin,
-                                                ..Default::default()
-                                            };
-                                            vm.recompute_derived();
-                                            let _ = this2.update(cx3, |this3, cx4| {
-                                                this3.policies_vm = Some(std::sync::Arc::new(vm));
-                                                this3.policy_edit = None;
-                                                this3.policy_edit_id = None;
-                                                cx4.notify();
-                                            });
-                                        } else {
-                                            let _ = this2.update(cx3, |this3, cx4| {
-                                                this3.policy_edit = None;
-                                                this3.policy_edit_id = None;
-                                                cx4.notify();
-                                            });
-                                        }
-                                    });
-                                    this.set_policy_task(task);
-                                }
-                            });
+                            if let Some(screen) = screen.upgrade() {
+                                screen.update(app, |this, cx| {
+                                    this.delete_policy(cx);
+                                });
+                            }
                         }
                     }),
             )
             .into_any_element()
+    }
+}
+
+impl PoliciesScreen {
+    /// Save click: fold the input values into the form and persist.
+    /// Domain patterns are validated at save: an invalid pattern
+    /// aborts before any spawn and surfaces in the editor (no silent
+    /// fallback). On success the editor closes; the flow's
+    /// `PolicyChanged` publish carries the refreshed VM here.
+    pub(crate) fn save_policy(&mut self, cx: &mut Context<'_, Self>) {
+        if self.policy_in_flight || self.policy_edit.is_none() {
+            return;
+        }
+        let tl = self
+            .time_limit_input
+            .read(cx)
+            .value()
+            .parse::<i64>()
+            .unwrap_or(0);
+        let ai = self.app_class_input.read(cx).value().to_string();
+        let di = self.domain_input.read(cx).value().to_string();
+        let pr = self
+            .priority_input
+            .read(cx)
+            .value()
+            .parse::<i64>()
+            .unwrap_or(100);
+
+        if matches!(
+            self.policy_edit.as_ref().map(|(t, _)| t),
+            Some(PolicyTarget::Domain(_))
+        ) {
+            match DomainPattern::new(&di) {
+                Ok(pattern) => {
+                    if let Some((target, form)) = self.policy_edit.as_mut() {
+                        *target = PolicyTarget::Domain(pattern.clone());
+                        form.domain = pattern;
+                    }
+                    if let Some(vm) = self.policies_vm_mut() {
+                        vm.validation_errors.clear();
+                    }
+                }
+                Err(e) => {
+                    let reason = e.to_string();
+                    let reason = reason.strip_prefix("invalid argument: ").unwrap_or(&reason);
+                    let message = format!("Invalid domain pattern \"{di}\": {reason}");
+                    if let Some(vm) = self.policies_vm_mut() {
+                        vm.validation_errors = vec![message];
+                    }
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        if let Some((_, ref mut form)) = self.policy_edit {
+            form.time_limit_minutes = tl;
+            form.app_class = AppClass::new(&ai).unwrap_or_else(|_| form.app_class.clone());
+            form.priority = pr;
+            form.schedule_json =
+                serde_json::to_string(&form.schedules).unwrap_or_else(|_| "[]".into());
+        }
+        if let Some((target, form)) = self.policy_edit.clone() {
+            let input = policy_input_from(target, &form);
+            let edit_id = self.policy_edit_id;
+            let repo = self.policies_repo.clone();
+            self.policy_in_flight = true;
+            let task = cx.spawn(async move |this, cx| {
+                let res = match edit_id {
+                    Some(id) => repo.update_policy(id, input).await,
+                    None => repo.create_policy(input).await.map(|_| ()),
+                };
+                if res.is_ok() {
+                    let _ = this.update(cx, |this, cx| {
+                        this.policy_edit = None;
+                        this.policy_edit_id = None;
+                        this.policy_in_flight = false;
+                        cx.notify();
+                    });
+                } else {
+                    let _ = this.update(cx, |this, _cx| {
+                        this.policy_in_flight = false;
+                    });
+                }
+            });
+            self.policy_task = Some(task);
+        }
+    }
+
+    /// Delete click: remove the open policy, then close the editor;
+    /// the flow's `PolicyChanged` publish carries the refreshed VM.
+    pub(crate) fn delete_policy(&mut self, cx: &mut Context<'_, Self>) {
+        if self.policy_in_flight {
+            return;
+        }
+        let Some(id) = self.policy_edit_id else {
+            return;
+        };
+        let repo = self.policies_repo.clone();
+        self.policy_in_flight = true;
+        let task = cx.spawn(async move |this, cx| {
+            let _ = repo.delete_policy(id).await;
+            let _ = this.update(cx, |this, cx| {
+                this.policy_edit = None;
+                this.policy_edit_id = None;
+                this.policy_in_flight = false;
+                cx.notify();
+            });
+        });
+        self.policy_task = Some(task);
     }
 }

@@ -1,7 +1,7 @@
 //! Policies management screen — ViewModel, form types, and gpui components.
 //!
-//! Data flow: Repository → `build_policies_viewmodel()` → `PoliciesViewModel`
-//! → `render_policies()` (gpui element tree).
+//! Data flow: Repository → `PoliciesViewModel` → `PoliciesScreen` entity
+//! (`ui/screen.rs`, owns VM + list + editor + receiver) → `PoliciesView`.
 
 pub mod data;
 mod domain;

@@ -4,13 +4,9 @@
 //! All visual styling is sourced from the active `gpui_component` theme via
 //! `crate::theme`.
 
-mod content;
 mod content_area;
 mod header;
 mod sidebar;
-mod sync;
-
-use std::sync::Arc;
 
 use self::header::Header;
 use self::sidebar::Sidebar;
@@ -19,32 +15,12 @@ use gpui::prelude::*;
 use gpui::px;
 use gpui::*;
 use gpui_component::ActiveTheme;
-use gpui_component::list::ListState;
 use gpui_component::{h_flex, v_flex};
-
-use crate::components::PolListDelegate;
 
 use super::data::App;
 
 impl Render for App {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        self.ensure_policy_editor_inputs(window, cx);
-        self.ensure_policy_schedule_inputs(window, cx);
-
-        // Lazy-init the policies List entity (needs window from render;
-        // R3 moves it into `PoliciesScreen`).
-        // Dashboard/reports lists+charts are owned by their screen
-        // entities (created eagerly in their constructors) — no
-        // dashboard/reports creation here.
-        if self.pol_list.is_none() {
-            let delegate = PolListDelegate {
-                app_entity: cx.entity(),
-                policies: Arc::new(Vec::new()),
-                selected_id: None,
-            };
-            self.pol_list = Some(cx.new(|cx| ListState::new(delegate, window, cx)));
-        }
-
         let mode = self.mode_label();
         let active = self.active_tab;
         let entity = cx.entity();

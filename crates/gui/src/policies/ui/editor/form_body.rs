@@ -9,9 +9,9 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputState, NumberInput};
 use gpui_component::{h_flex, v_flex};
 
-use wellbeing_core::TargetType;
+use wellbeing_core::{Category, TargetType};
 
-use crate::app::App as GuiApp;
+use crate::policies::PoliciesScreen;
 use crate::theme;
 use crate::theme::{rad, sp};
 
@@ -20,7 +20,7 @@ use crate::policies::ui::EmptyHint;
 
 #[cfg(feature = "gui-gpui")]
 pub(crate) struct FormBody {
-    pub entity: Entity<GuiApp>,
+    pub screen: WeakEntity<PoliciesScreen>,
     pub form: PolicyConfigForm,
     /// Shared VM (Arc bump per render); the form only reads the
     /// category list from it.
@@ -39,7 +39,7 @@ pub(crate) struct FormBody {
 #[cfg(feature = "gui-gpui")]
 impl RenderOnce for FormBody {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let entity = self.entity;
+        let screen = self.screen;
         let form = self.form;
         let vm = self.vm;
         let target = self.target;
@@ -81,30 +81,16 @@ impl RenderOnce for FormBody {
                     .children(target_types.iter().map(|(key, label)| {
                         let is_active = current_target_label == *key;
                         let target_type = *key;
-                        let entity = entity.clone();
+                        let screen = screen.clone();
                         Button::new(format!("target-{:?}", target_type))
                             .label(*label)
                             .when(is_active, |b| b.primary())
                             .on_click(move |_, _window, app| {
-                                entity.update(app, |this, cx2| {
-                                    if let Some((ref mut t, ref mut f)) = this.policy_edit {
-                                        match target_type {
-                                            TargetType::Category => {
-                                                *t = PolicyTarget::Category(f.category);
-                                            }
-                                            TargetType::Domain => {
-                                                *t = PolicyTarget::Domain(f.domain.clone());
-                                            }
-                                            TargetType::Any => {
-                                                *t = PolicyTarget::Any;
-                                            }
-                                            TargetType::App => {
-                                                *t = PolicyTarget::App(f.app_class.clone());
-                                            }
-                                        }
-                                    }
-                                    cx2.notify();
-                                });
+                                if let Some(screen) = screen.upgrade() {
+                                    screen.update(app, |this, cx2| {
+                                        this.set_target_type(target_type, cx2);
+                                    });
+                                }
                             })
                     })),
             )
@@ -123,15 +109,14 @@ impl RenderOnce for FormBody {
                             .label(*k)
                             .when(is_active, |b| b.primary())
                             .on_click({
-                                let entity = entity.clone();
+                                let screen = screen.clone();
                                 let kind_str = (*k).to_string();
                                 move |_, _window, app| {
-                                    entity.update(app, |this, cx2| {
-                                        if let Some((_, f)) = this.policy_edit.as_mut() {
-                                            f.kind = kind_str.clone();
-                                        }
-                                        cx2.notify();
-                                    });
+                                    if let Some(screen) = screen.upgrade() {
+                                        screen.update(app, |this, cx2| {
+                                            this.set_kind(kind_str.clone(), cx2);
+                                        });
+                                    }
                                 }
                             })
                     })),
@@ -175,7 +160,7 @@ impl RenderOnce for FormBody {
                         let is_sel = form.category == category;
                         let color = crate::theme::parse_hex(cat.color())
                             .unwrap_or_else(|| theme::text_muted(cx));
-                        let entity = entity.clone();
+                        let screen = screen.clone();
                         div()
                             .id(format!("cat-opt-{}", category as u8))
                             .gap_2()
@@ -186,13 +171,11 @@ impl RenderOnce for FormBody {
                             .when(is_sel, |el| el.bg(cx.theme().accent))
                             .when(!is_sel, |el| el.hover(|s| s.bg(cx.theme().border)))
                             .on_click(move |_, _window, app| {
-                                entity.update(app, |this, cx2| {
-                                    if let Some((ref mut t, ref mut f)) = this.policy_edit {
-                                        f.category = category;
-                                        *t = PolicyTarget::Category(category);
-                                    }
-                                    cx2.notify();
-                                });
+                                if let Some(screen) = screen.upgrade() {
+                                    screen.update(app, |this, cx2| {
+                                        this.select_category(category, cx2);
+                                    });
+                                }
                             })
                             .child(
                                 h_flex()
@@ -279,5 +262,46 @@ impl RenderOnce for FormBody {
             );
 
         body.into_any_element()
+    }
+}
+
+impl PoliciesScreen {
+    /// Target-type button click: retarget the open form, deriving the
+    /// target from the form's current fields.
+    pub(crate) fn set_target_type(&mut self, target_type: TargetType, cx: &mut Context<'_, Self>) {
+        if let Some((ref mut t, ref mut f)) = self.policy_edit {
+            match target_type {
+                TargetType::Category => {
+                    *t = PolicyTarget::Category(f.category);
+                }
+                TargetType::Domain => {
+                    *t = PolicyTarget::Domain(f.domain.clone());
+                }
+                TargetType::Any => {
+                    *t = PolicyTarget::Any;
+                }
+                TargetType::App => {
+                    *t = PolicyTarget::App(f.app_class.clone());
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Kind button click: set the open form's effect kind.
+    pub(crate) fn set_kind(&mut self, kind: String, cx: &mut Context<'_, Self>) {
+        if let Some((_, f)) = self.policy_edit.as_mut() {
+            f.kind = kind;
+        }
+        cx.notify();
+    }
+
+    /// Category row click: set the open form's category + target.
+    pub(crate) fn select_category(&mut self, category: Category, cx: &mut Context<'_, Self>) {
+        if let Some((ref mut t, ref mut f)) = self.policy_edit {
+            f.category = category;
+            *t = PolicyTarget::Category(category);
+        }
+        cx.notify();
     }
 }
