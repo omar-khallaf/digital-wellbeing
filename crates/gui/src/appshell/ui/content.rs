@@ -9,7 +9,6 @@ use gpui_component::v_flex;
 use crate::app::App;
 use crate::components::{CategoriesSection, PolListDelegate, PolicyHeader, PolicyListCard};
 use crate::policies;
-use crate::reports;
 use crate::theme;
 use crate::theme::sp;
 
@@ -29,28 +28,6 @@ impl RenderOnce for LoadingState {
                     .child("Loading..."),
             )
             .into_any_element()
-    }
-}
-
-pub struct ReportsContent {
-    pub vm: Option<Arc<reports::ReportsViewModel>>,
-    pub entities: Option<reports::ReportsEntities>,
-    pub date_opts: reports::DateRangeOptions,
-}
-
-impl RenderOnce for ReportsContent {
-    fn render(self, window: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
-        let Self {
-            vm,
-            entities,
-            date_opts,
-        } = self;
-        match (&vm, &entities) {
-            (Some(vm), Some(entities)) => {
-                reports::render_reports_view(window, cx, vm, entities, date_opts).into_any_element()
-            }
-            _ => RenderOnce::render(LoadingState, window, cx).into_any_element(),
-        }
     }
 }
 

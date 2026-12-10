@@ -22,8 +22,7 @@ use gpui_component::ActiveTheme;
 use gpui_component::list::ListState;
 use gpui_component::{h_flex, v_flex};
 
-use crate::chart::DailyBarChartView;
-use crate::components::{PolListDelegate, RepAppsDelegate, RepDomainsDelegate, RepTitlesDelegate};
+use crate::components::PolListDelegate;
 
 use super::data::App;
 
@@ -31,23 +30,12 @@ impl Render for App {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         self.ensure_policy_editor_inputs(window, cx);
         self.ensure_policy_schedule_inputs(window, cx);
-        self.ensure_date_picker(window, cx);
 
-        // Lazy-init gpui-component List entities (need window from render).
-        // Dashboard lists/charts are owned by `DashboardScreen` (created
-        // eagerly in its constructor) — no dashboard creation here.
-        if self.rep_apps_list.is_none() {
-            let delegate = RepAppsDelegate::new(Arc::new(Vec::new()));
-            self.rep_apps_list = Some(cx.new(|cx| ListState::new(delegate, window, cx)));
-        }
-        if self.rep_titles_list.is_none() {
-            let delegate = RepTitlesDelegate::new(Arc::new(Vec::new()));
-            self.rep_titles_list = Some(cx.new(|cx| ListState::new(delegate, window, cx)));
-        }
-        if self.rep_domains_list.is_none() {
-            let delegate = RepDomainsDelegate::new(Arc::new(Vec::new()));
-            self.rep_domains_list = Some(cx.new(|cx| ListState::new(delegate, window, cx)));
-        }
+        // Lazy-init the policies List entity (needs window from render;
+        // R3 moves it into `PoliciesScreen`).
+        // Dashboard/reports lists+charts are owned by their screen
+        // entities (created eagerly in their constructors) — no
+        // dashboard/reports creation here.
         if self.pol_list.is_none() {
             let delegate = PolListDelegate {
                 app_entity: cx.entity(),
@@ -55,16 +43,6 @@ impl Render for App {
                 selected_id: None,
             };
             self.pol_list = Some(cx.new(|cx| ListState::new(delegate, window, cx)));
-        }
-        // Seeded from the current VM so a VM that arrived before first
-        // render is not missed until the next sync push.
-        if self.daily_bar_view.is_none() {
-            let data = self
-                .reports_vm
-                .as_ref()
-                .map(|vm| vm.bar_chart.clone())
-                .unwrap_or_default();
-            self.daily_bar_view = Some(cx.new(|_| DailyBarChartView { data }));
         }
 
         let mode = self.mode_label();

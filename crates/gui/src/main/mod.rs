@@ -35,8 +35,8 @@ use wellbeing_gui::dbus::BusManager;
 use wellbeing_gui::dbus::DaemonPresenceEvent;
 use wellbeing_gui::policies::PoliciesViewModel;
 use wellbeing_gui::policies::data::{PoliciesRepo, spawn_policies_flow};
-use wellbeing_gui::reports::ReportsViewModel;
 use wellbeing_gui::reports::data::{FlowState as RepFlowState, ReportsRepo, spawn_reports_flow};
+use wellbeing_gui::reports::{ReportsScreen, ReportsViewModel};
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 4)]
 async fn main() {
@@ -164,10 +164,6 @@ async fn main() {
             gpui_component::init(app);
             Theme::sync_system_appearance(None, app);
 
-            // Store the reports refresh sender on App so range-change callbacks
-            // can trigger a re-fetch.
-            let reports_refresh_tx = rep_refresh_tx.clone();
-
             let window_bounds = WindowBounds::centered(None, size(px(1000.), px(720.)), app);
             let window_options = WindowOptions {
                 window_bounds: Some(window_bounds),
@@ -187,19 +183,33 @@ async fn main() {
                 // lists, and its pie charts. The shell embeds it below.
                 let dashboard_view = cx.new(|cx| DashboardScreen::new(dash_vm_rx, window, cx));
 
+                // Reports screen entity: same shape — owns its VM
+                // receiver, lists, daily-bar chart, date picker, the
+                // flow-shared selected-range handle (same Arc the
+                // reports flow task reads), and its refresh sender.
+                let reports_view = cx.new(|cx| {
+                    ReportsScreen::new(
+                        rep_vm_rx,
+                        selected_range.clone(),
+                        rep_refresh_tx.clone(),
+                        window,
+                        cx,
+                    )
+                });
+
                 let app_view = cx.new(|cx| {
-                    let mut a = App::new(state.clone(), dashboard_view, cx);
+                    let mut a = App::new(state.clone(), dashboard_view, reports_view, cx);
                     a.set_policies_repo(policies_repo);
-                    a.set_reports_refresh_tx(reports_refresh_tx);
                     a.set_pol_refresh_tx(pol_refresh_tx.clone());
                     a.set_dash_refresh_tx(dash_refresh_tx.clone());
                     a
                 });
 
-                // ── Remaining per-screen ViewModel receivers ──────────────
-                // Policies/reports each watch their own watch::channel and
-                // apply the latest VM directly to the App entity.
-                // .detach() means the tasks self-clean when the window closes.
+                // ── Remaining per-screen ViewModel receiver ───────────────
+                // Policies watches its own watch::channel and applies the
+                // latest VM directly to the App entity (R3 moves this into
+                // `PoliciesScreen`). .detach() means the task self-cleans
+                // when the window closes.
 
                 // Per-screen receivers: payloads are `Arc<VM>`, so the
                 // no-op gate is pointer identity (`Arc::ptr_eq`) instead
@@ -219,25 +229,6 @@ async fn main() {
                             entity.update(cx, |app, cx| {
                                 app.set_policies_vm(vm);
                                 app.sync_policies(cx);
-                                cx.notify();
-                            });
-                        }
-                    }
-                })
-                .detach();
-
-                // Reports receiver.
-                let entity = app_view.clone();
-                let mut rx = rep_vm_rx.clone();
-                let mut prev_vm: Option<Arc<ReportsViewModel>> = None;
-                cx.spawn(async move |cx| {
-                    while tokio::task::unconstrained(rx.changed()).await.is_ok() {
-                        let vm = rx.borrow_and_update().clone();
-                        if arc_payload_changed(&prev_vm, &vm) {
-                            prev_vm = vm.clone();
-                            entity.update(cx, |app, cx| {
-                                app.set_reports_vm(vm);
-                                app.sync_reports(cx);
                                 cx.notify();
                             });
                         }

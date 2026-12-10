@@ -85,17 +85,25 @@ impl RenderOnce for TimeRangeSelector {
                 h_flex()
                     .gap_2()
                     .items_center()
+                    // The kit DatePicker root is `w_full` + `flex_none`
+                    // (pinned date_picker.rs), so unwrapped it claims the
+                    // whole row and pushes its siblings off-screen. The
+                    // wrapper takes the remaining space and can shrink;
+                    // Apply keeps its intrinsic width beside it.
                     .child(
-                        DatePicker::new(picker)
-                            .number_of_months(2)
-                            .placeholder("Select range")
-                            .cleanable(true),
+                        div().flex_1().min_w_0().child(
+                            DatePicker::new(picker)
+                                .number_of_months(2)
+                                .placeholder("Select range")
+                                .cleanable(true),
+                        ),
                     )
                     .child({
                         let apply = self.on_apply_custom.clone();
                         Button::new("apply-custom-range")
                             .label("Apply")
                             .primary()
+                            .flex_shrink_0()
                             .disabled(!self.apply_enabled)
                             .on_click(move |_, _, app| (apply.as_ref())(app))
                     })

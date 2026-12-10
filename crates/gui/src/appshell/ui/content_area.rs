@@ -1,14 +1,12 @@
 use gpui::prelude::*;
 use gpui::*;
 use gpui_component::scroll::ScrollableElement;
-use wellbeing_core::DateRange;
 
 use crate::appshell::data::App;
 use crate::appshell::domain::Tab;
-use crate::reports;
 use crate::theme::sp;
 
-use super::content::{PoliciesContent, ReportsContent};
+use super::content::PoliciesContent;
 
 impl App {
     pub(crate) fn content_area(
@@ -17,53 +15,6 @@ impl App {
         cx: &mut Context<'_, Self>,
         active_tab: Tab,
     ) -> AnyElement {
-        let state = self.state.clone();
-        let state2 = self.state.clone();
-        let show_custom = self.show_custom_range;
-        let date_picker = self.date_picker.clone();
-        let apply_enabled = self.custom_range_pending.is_some();
-        let app_entity = cx.entity();
-
-        let make_on_range = move |app_entity: Entity<Self>| {
-            let state = state.clone();
-            let entity = app_entity.clone();
-            move |new_range: DateRange, gpui_app: &mut gpui::App| {
-                if let Ok(mut guard) = state.selected_range.try_write() {
-                    *guard = new_range;
-                }
-                entity.update(gpui_app, |this, cx| {
-                    if let Some(tx) = &this.reports_refresh_tx {
-                        let _ = tx.send(());
-                    }
-                    this.show_custom_range = false;
-                    this.custom_range_pending = None;
-                    cx.notify();
-                });
-            }
-        };
-
-        let toggle_custom = {
-            let entity = app_entity.clone();
-            move |app: &mut gpui::App| {
-                let was_custom = entity.read(app).show_custom_range;
-                entity.update(app, |this, cx| {
-                    this.show_custom_range = !this.show_custom_range;
-                    this.custom_range_pending = None;
-                    cx.notify();
-                });
-                if was_custom {
-                    if let Ok(mut guard) = state2.selected_range.try_write() {
-                        *guard = DateRange::last_n_days(7);
-                    }
-                    entity.update(app, |this, _cx| {
-                        if let Some(tx) = &this.reports_refresh_tx {
-                            let _ = tx.send(());
-                        }
-                    });
-                }
-            }
-        };
-
         div()
             .flex_1()
             .min_h_0()
@@ -95,48 +46,7 @@ impl App {
                         )
                         .into_any_element()
                     }
-                    Tab::Reports => {
-                        let apply_entity = app_entity.clone();
-                        let apply_range = make_on_range(app_entity.clone());
-                        let on_apply_custom = move |gpui_app: &mut gpui::App| {
-                            if let Some(range) = apply_entity.read(gpui_app).custom_range_pending {
-                                apply_range(range, gpui_app);
-                            }
-                        };
-                        let date_opts = reports::DateRangeOptions {
-                            show_custom,
-                            date_picker,
-                            apply_enabled,
-                            on_preset: Box::new(make_on_range(app_entity.clone())),
-                            on_toggle_custom: Box::new(toggle_custom.clone()),
-                            on_apply_custom: Box::new(on_apply_custom),
-                        };
-                        RenderOnce::render(
-                            ReportsContent {
-                                vm: self.reports_vm.clone(),
-                                entities: match (
-                                    &self.rep_apps_list,
-                                    &self.rep_domains_list,
-                                    &self.rep_titles_list,
-                                    &self.daily_bar_view,
-                                ) {
-                                    (Some(a), Some(d), Some(t), Some(b)) => {
-                                        Some(reports::ReportsEntities {
-                                            apps_list: a.clone(),
-                                            domains_list: d.clone(),
-                                            titles_list: t.clone(),
-                                            daily_bar_view: b.clone(),
-                                        })
-                                    }
-                                    _ => None,
-                                },
-                                date_opts,
-                            },
-                            window,
-                            cx,
-                        )
-                        .into_any_element()
-                    }
+                    Tab::Reports => self.reports.clone().into_any_element(),
                 },
             ))
             .into_any_element()
