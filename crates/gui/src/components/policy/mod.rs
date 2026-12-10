@@ -172,6 +172,9 @@ impl ListDelegate for PolListDelegate {
                 .child(content)
                 .on_click(move |_, _window, app| {
                     app_entity.update(app, |this, cx| {
+                        if let Some(vm) = this.policies_vm.as_mut() {
+                            vm.validation_errors.clear();
+                        }
                         if this.policy_edit_id == Some(pid) {
                             this.policy_edit_id = None;
                             this.policy_edit = None;
@@ -187,7 +190,7 @@ impl ListDelegate for PolListDelegate {
                                 PolicyTarget::Domain(domain_pat.clone())
                             }
                             wellbeing_core::TargetType::Any => PolicyTarget::Any,
-                            _ => PolicyTarget::App(app_class.clone()),
+                            wellbeing_core::TargetType::App => PolicyTarget::App(app_class.clone()),
                         };
                         this.policy_edit = Some((
                             tgt,
@@ -202,6 +205,7 @@ impl ListDelegate for PolListDelegate {
                                 schedule_json: schedule.clone(),
                                 schedules: serde_json::from_str(&schedule).unwrap_or_default(),
                                 app_class: app_class.clone(),
+                                domain: domain_pat.clone(),
                                 category: wellbeing_core::Category::from_name(&cat_name),
                                 priority,
                                 schedule_new_day_mask: 0x7F,

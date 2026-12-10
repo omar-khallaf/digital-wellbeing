@@ -20,11 +20,12 @@ impl App {
         let state = self.state.clone();
         let state2 = self.state.clone();
         let show_custom = self.show_custom_range;
-        let custom_start = self.custom_start_input.clone();
-        let custom_end = self.custom_end_input.clone();
+        let date_picker = self.date_picker.clone();
+        let apply_enabled = self.custom_range_pending.is_some();
         let app_entity = cx.entity();
 
         let make_on_range = move |app_entity: Entity<Self>| {
+            let state = state.clone();
             let entity = app_entity.clone();
             move |new_range: DateRange, gpui_app: &mut gpui::App| {
                 if let Ok(mut guard) = state.selected_range.try_write() {
@@ -35,6 +36,7 @@ impl App {
                         let _ = tx.send(());
                     }
                     this.show_custom_range = false;
+                    this.custom_range_pending = None;
                     cx.notify();
                 });
             }
@@ -46,6 +48,7 @@ impl App {
                 let was_custom = entity.read(app).show_custom_range;
                 entity.update(app, |this, cx| {
                     this.show_custom_range = !this.show_custom_range;
+                    this.custom_range_pending = None;
                     cx.notify();
                 });
                 if was_custom {
@@ -98,17 +101,26 @@ impl App {
                     .into_any_element()
                 }
                 Tab::Reports => {
+                    let apply_entity = app_entity.clone();
+                    let apply_range = make_on_range(app_entity.clone());
+                    let on_apply_custom = move |gpui_app: &mut gpui::App| {
+                        if let Some(range) = apply_entity.read(gpui_app).custom_range_pending {
+                            apply_range(range, gpui_app);
+                        }
+                    };
                     let date_opts = reports::DateRangeOptions {
                         show_custom,
-                        custom_start_input: custom_start.clone(),
-                        custom_end_input: custom_end.clone(),
+                        date_picker,
+                        apply_enabled,
                         on_preset: Box::new(make_on_range(app_entity.clone())),
                         on_toggle_custom: Box::new(toggle_custom.clone()),
+                        on_apply_custom: Box::new(on_apply_custom),
                     };
                     RenderOnce::render(
                         ReportsContent {
                             vm: self.reports_vm.clone(),
                             apps_list: self.rep_apps_list.clone(),
+                            domains_list: self.rep_domains_list.clone(),
                             titles_list: self.rep_titles_list.clone(),
                             date_opts,
                         },

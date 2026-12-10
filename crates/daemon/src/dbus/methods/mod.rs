@@ -252,6 +252,30 @@ impl DaemonInterface {
         Ok(query_handlers::blocked_entries_for(&blocks, Some(Uid(uid))))
     }
 
+    async fn get_bridge_status(
+        &self,
+        #[zbus(connection)] conn: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> fdo::Result<bool> {
+        let caller = authenticate(conn, header).await?;
+        Ok(self.bridge_registry.read().await.contains_uid(&caller))
+    }
+
+    async fn get_bridge_status_for_user(
+        &self,
+        uid: u32,
+        #[zbus(connection)] conn: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> fdo::Result<bool> {
+        let caller = authenticate(conn, header).await?;
+        require_root(caller)?;
+        Ok(self
+            .bridge_registry
+            .read()
+            .await
+            .contains_uid(&wellbeing_core::Uid(uid)))
+    }
+
     async fn get_blocked_domains(
         &self,
         #[zbus(connection)] conn: &zbus::Connection,

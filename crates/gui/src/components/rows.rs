@@ -178,6 +178,64 @@ impl RenderOnce for TitleEntryRow {
     }
 }
 
+/// Shared data for a single domain entry row.
+#[derive(Debug, Clone)]
+pub struct DomainEntryView {
+    pub rank: usize,
+    pub domain: String,
+    pub total_millis: i64,
+    pub percentage: f64,
+}
+
+pub struct DomainEntryRow {
+    pub entry: DomainEntryView,
+}
+
+impl RenderOnce for DomainEntryRow {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        h_flex()
+            .px(sp::MD)
+            .py(sp::SM)
+            .rounded(rad::md())
+            .hover(|s| s.bg(theme::border(cx)))
+            .gap_4()
+            .items_center()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme::text_muted(cx))
+                    .w(px(28.0))
+                    .child(format!("#{}", self.entry.rank)),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .flex_1()
+                    .truncate()
+                    .text_color(theme::text_primary(cx))
+                    .child(self.entry.domain),
+            )
+            .child(
+                v_flex()
+                    .items_end()
+                    .gap_0()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(theme::text_primary(cx))
+                            .child(format_duration(self.entry.total_millis)),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme::text_label(cx))
+                            .child(format!("{:.1}%", self.entry.percentage)),
+                    ),
+            )
+    }
+}
+
 pub struct TitleListPanel {
     pub entries: Vec<TitleEntryView>,
 }

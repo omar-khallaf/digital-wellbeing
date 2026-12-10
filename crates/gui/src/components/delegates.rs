@@ -6,7 +6,8 @@ use gpui_component::IndexPath;
 use std::sync::Arc;
 
 use super::{
-    AppEntryRow, AppEntryView, ListDelegate, ListItem, ListState, TitleEntryRow, TitleEntryView,
+    AppEntryRow, AppEntryView, DomainEntryRow, DomainEntryView, ListDelegate, ListItem, ListState,
+    TitleEntryRow, TitleEntryView,
 };
 
 pub struct DashAppsDelegate {
@@ -168,6 +169,50 @@ impl ListDelegate for RepTitlesDelegate {
         Some(
             ListItem::new(format!("rep-title-{ix}")).child(
                 TitleEntryRow {
+                    entry: entry.clone(),
+                }
+                .render(_window, cx)
+                .into_any_element(),
+            ),
+        )
+    }
+
+    fn set_selected_index(
+        &mut self,
+        _ix: Option<IndexPath>,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<'_, ListState<Self>>,
+    ) {
+    }
+}
+
+pub struct RepDomainsDelegate {
+    pub items: Arc<Vec<DomainEntryView>>,
+}
+
+impl RepDomainsDelegate {
+    pub fn new(items: Arc<Vec<DomainEntryView>>) -> Self {
+        Self { items }
+    }
+}
+
+impl ListDelegate for RepDomainsDelegate {
+    type Item = ListItem;
+
+    fn items_count(&self, _section: usize, _cx: &gpui::App) -> usize {
+        self.items.len()
+    }
+
+    fn render_item(
+        &mut self,
+        ix: IndexPath,
+        _window: &mut gpui::Window,
+        cx: &mut gpui::Context<'_, ListState<Self>>,
+    ) -> Option<Self::Item> {
+        let entry = self.items.get(ix.row)?;
+        Some(
+            ListItem::new(format!("rep-domain-{ix}")).child(
+                DomainEntryRow {
                     entry: entry.clone(),
                 }
                 .render(_window, cx)

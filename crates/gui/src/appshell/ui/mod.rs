@@ -23,7 +23,8 @@ use gpui_component::list::ListState;
 use gpui_component::{h_flex, v_flex};
 
 use crate::components::{
-    DashAppsDelegate, DashTitlesDelegate, PolListDelegate, RepAppsDelegate, RepTitlesDelegate,
+    DashAppsDelegate, DashTitlesDelegate, PolListDelegate, RepAppsDelegate, RepDomainsDelegate,
+    RepTitlesDelegate,
 };
 
 use super::data::App;
@@ -32,7 +33,7 @@ impl Render for App {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         self.ensure_policy_editor_inputs(window, cx);
         self.ensure_policy_schedule_inputs(window, cx);
-        self.ensure_custom_range_inputs(window, cx);
+        self.ensure_date_picker(window, cx);
 
         // Lazy-init gpui-component List entities (need window from render).
         if self.dash_apps_list.is_none() {
@@ -51,6 +52,10 @@ impl Render for App {
             let delegate = RepTitlesDelegate::new(Arc::new(Vec::new()));
             self.rep_titles_list = Some(cx.new(|cx| ListState::new(delegate, window, cx)));
         }
+        if self.rep_domains_list.is_none() {
+            let delegate = RepDomainsDelegate::new(Arc::new(Vec::new()));
+            self.rep_domains_list = Some(cx.new(|cx| ListState::new(delegate, window, cx)));
+        }
         if self.pol_list.is_none() {
             let delegate = PolListDelegate {
                 app_entity: cx.entity(),
@@ -63,6 +68,7 @@ impl Render for App {
         let mode = self.mode_label();
         let active = self.active_tab;
         let entity = cx.entity();
+        let (bridge_label, bridge_connected) = self.bridge_status_label();
 
         h_flex()
             .size_full()
@@ -70,8 +76,9 @@ impl Render for App {
             .child(RenderOnce::render(
                 Sidebar {
                     active,
-                    mode: mode.into(),
                     conn_label: self.connection_status_label().into(),
+                    bridge_label: bridge_label.into(),
+                    bridge_connected,
                     entity: entity.clone(),
                 },
                 window,

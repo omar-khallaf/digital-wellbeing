@@ -6,6 +6,8 @@ use std::sync::Arc;
 use gpui::prelude::*;
 use gpui::*;
 
+use gpui_component::calendar::Date;
+use gpui_component::date_picker::{DatePickerEvent, DatePickerState};
 use gpui_component::input::{InputEvent, InputState, NumberInputEvent, StepAction};
 use gpui_component::list::ListState;
 
@@ -13,7 +15,8 @@ use wellbeing_core::AppClass;
 
 use super::domain::{AppState, Tab};
 use crate::components::{
-    DashAppsDelegate, DashTitlesDelegate, PolListDelegate, RepAppsDelegate, RepTitlesDelegate,
+    DashAppsDelegate, DashTitlesDelegate, PolListDelegate, RepAppsDelegate, RepDomainsDelegate,
+    RepTitlesDelegate,
 };
 use crate::dashboard;
 use crate::policies;
@@ -34,14 +37,17 @@ pub struct App {
     pub(crate) last_synced_policy_edit_id: Option<wellbeing_core::PolicyId>,
     pub(crate) time_limit_input: Option<Entity<InputState>>,
     pub(crate) app_class_input: Option<Entity<InputState>>,
+    pub(crate) domain_input: Option<Entity<InputState>>,
     pub(crate) priority_input: Option<Entity<InputState>>,
     pub(crate) schedule_start_hour: Option<Entity<InputState>>,
     pub(crate) schedule_start_minute: Option<Entity<InputState>>,
     pub(crate) schedule_end_hour: Option<Entity<InputState>>,
     pub(crate) schedule_end_minute: Option<Entity<InputState>>,
     pub(crate) show_custom_range: bool,
-    pub(crate) custom_start_input: Option<Entity<InputState>>,
-    pub(crate) custom_end_input: Option<Entity<InputState>>,
+    pub(crate) date_picker: Option<Entity<DatePickerState>>,
+    /// Complete custom range reported by the picker, awaiting Apply.
+    pub(crate) custom_range_pending: Option<wellbeing_core::DateRange>,
+    _date_picker_sub: Option<gpui::Subscription>,
     /// Held gpui Task for in-flight policy save/delete operations.
     /// Kept alive until the D-Bus call completes — dropping it would cancel.
     pub(crate) policy_task: Option<gpui::Task<()>>,
@@ -49,6 +55,7 @@ pub struct App {
     // ── InputState event subscriptions (kept alive to receive events) ──
     _policy_time_limit_sub: Option<gpui::Subscription>,
     _policy_app_class_sub: Option<gpui::Subscription>,
+    _policy_domain_sub: Option<gpui::Subscription>,
     _policy_priority_sub: Option<gpui::Subscription>,
 
     /// Repository for policy CRUD operations (injected from main).
@@ -67,6 +74,7 @@ pub struct App {
 
     // Reports
     pub(crate) rep_apps_list: Option<Entity<ListState<RepAppsDelegate>>>,
+    pub(crate) rep_domains_list: Option<Entity<ListState<RepDomainsDelegate>>>,
     pub(crate) rep_titles_list: Option<Entity<ListState<RepTitlesDelegate>>>,
 
     // Policies
@@ -86,17 +94,20 @@ impl App {
             last_synced_policy_edit_id: None,
             time_limit_input: None,
             app_class_input: None,
+            domain_input: None,
             priority_input: None,
             schedule_start_hour: None,
             schedule_start_minute: None,
             schedule_end_hour: None,
             schedule_end_minute: None,
             show_custom_range: false,
-            custom_start_input: None,
-            custom_end_input: None,
+            date_picker: None,
+            custom_range_pending: None,
+            _date_picker_sub: None,
             policy_task: None,
             _policy_time_limit_sub: None,
             _policy_app_class_sub: None,
+            _policy_domain_sub: None,
             _policy_priority_sub: None,
             policies_repo: None,
             reports_refresh_tx: None,
@@ -105,6 +116,7 @@ impl App {
             dash_apps_list: None,
             dash_titles_list: None,
             rep_apps_list: None,
+            rep_domains_list: None,
             rep_titles_list: None,
             pol_list: None,
         }
@@ -165,19 +177,49 @@ impl App {
         }
     }
 
-    /// Ensure date-range InputState entities exist; call from `render()`.
-    pub(crate) fn ensure_custom_range_inputs(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if self.custom_start_input.is_none() {
-            let entity = cx.new(|cx| InputState::new(window, cx).placeholder("YYYY-MM-DD"));
-            self.custom_start_input = Some(entity);
+    /// Bridge status for the sidebar footer, from the latest dashboard VM
+    /// (refreshed by dashboard fetches; a bridge connecting on its own may
+    /// lag until the next dashboard refresh).
+    pub(crate) fn bridge_status_label(&self) -> (&'static str, bool) {
+        match self.dashboard_vm.as_ref().map(|vm| vm.bridge_connected) {
+            Some(true) => ("Bridge connected", true),
+            _ => ("Bridge not connected", false),
         }
-        if self.custom_end_input.is_none() {
-            let entity = cx.new(|cx| InputState::new(window, cx).placeholder("YYYY-MM-DD"));
-            self.custom_end_input = Some(entity);
+    }
+
+    /// Ensure the custom-range DatePicker entity exists; call from `render()`.
+    ///
+    /// Calendar selection emits `Change` only for complete ranges
+    /// (pinned-rev `emit_change` gates on `is_complete()`), so a complete
+    /// selection is stored as a pending range and applied via the
+    /// selector's Apply button — never auto-applied mid-selection.
+    /// `clean()` bypasses that gate with an empty range, so any
+    /// incomplete `Change` clears the pending range (disabling Apply).
+    pub(crate) fn ensure_date_picker(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.date_picker.is_none() {
+            let entity = cx.new(|cx| DatePickerState::range(window, cx).date_format("%Y-%m-%d"));
+            self._date_picker_sub = Some(cx.subscribe(
+                &entity,
+                |this: &mut App, _state, event: &DatePickerEvent, cx: &mut Context<'_, App>| {
+                    let DatePickerEvent::Change(value) = event;
+                    this.custom_range_pending = match value.date() {
+                        Date::Range(Some(start), Some(end)) => {
+                            match (
+                                crate::components::civil_to_naive(start),
+                                crate::components::civil_to_naive(end),
+                            ) {
+                                (Some(start), Some(end)) if start <= end => {
+                                    Some(wellbeing_core::DateRange { start, end })
+                                }
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    };
+                    cx.notify();
+                },
+            ));
+            self.date_picker = Some(entity);
         }
     }
 
@@ -199,15 +241,18 @@ impl App {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some((_, form)) = &self.policy_edit else {
+        let Some((target, form)) = &self.policy_edit else {
             self.time_limit_input = None;
             self.app_class_input = None;
+            self.domain_input = None;
             self.priority_input = None;
             self._policy_time_limit_sub = None;
             self._policy_app_class_sub = None;
+            self._policy_domain_sub = None;
             self._policy_priority_sub = None;
             return;
         };
+        let is_domain_target = matches!(target, policies::PolicyTarget::Domain(_));
         let needs_sync = self.last_synced_policy_edit_id != self.policy_edit_id
             && self.time_limit_input.is_some();
 
@@ -286,6 +331,43 @@ impl App {
             self.last_synced_policy_edit_id = self.policy_edit_id;
         }
 
+        // ── Domain input ────────────────────────────────────────────────
+        // Prefilled only when the editor opens on a Domain target, so an
+        // existing domain pattern round-trips; otherwise starts empty.
+        if self.domain_input.is_none() {
+            let desired = if is_domain_target {
+                form.domain.to_string()
+            } else {
+                String::new()
+            };
+            let entity = cx.new(|cx| {
+                let mut s =
+                    InputState::new(window, cx).placeholder("e.g. youtube.com, *.example.com");
+                if !desired.is_empty() {
+                    s.set_value(desired, window, cx);
+                }
+                s
+            });
+            self._policy_domain_sub = Some(cx.subscribe(
+                &entity,
+                |this: &mut App,
+                 state: Entity<InputState>,
+                 event: &InputEvent,
+                 cx: &mut Context<'_, App>| {
+                    if let InputEvent::Change = event {
+                        let val = state.read(cx).value().to_string();
+                        if let Ok(pattern) = wellbeing_core::DomainPattern::new(&val)
+                            && let Some((_, ref mut form)) = this.policy_edit
+                        {
+                            form.domain = pattern;
+                        }
+                    }
+                },
+            ));
+            self.domain_input = Some(entity);
+            self.last_synced_policy_edit_id = self.policy_edit_id;
+        }
+
         // ── Priority input ──────────────────────────────────────────────
         if self.priority_input.is_none() {
             let desired = form.priority.to_string();
@@ -346,6 +428,19 @@ impl App {
             }
             if let Some(ref entity) = self.app_class_input {
                 let desired = form.app_class.to_string();
+                entity.update(cx, |state, cx| {
+                    if state.value() != desired.as_str() {
+                        state.set_value(desired, window, cx);
+                    }
+                });
+            }
+            if let Some(ref entity) = self.domain_input
+                && matches!(
+                    self.policy_edit.as_ref().map(|(t, _)| t),
+                    Some(policies::PolicyTarget::Domain(_))
+                )
+            {
+                let desired = form.domain.to_string();
                 entity.update(cx, |state, cx| {
                     if state.value() != desired.as_str() {
                         state.set_value(desired, window, cx);

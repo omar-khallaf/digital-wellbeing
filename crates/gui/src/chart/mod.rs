@@ -4,10 +4,12 @@
 use chrono::NaiveDate;
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Hsla, SharedString, Window, div, px};
+use gpui_component::ActiveTheme;
 use gpui_component::chart::{BarChart, PieChart};
+use gpui_component::scroll::ScrollableElement;
 use gpui_component::{h_flex, v_flex};
 
-use crate::theme::{self, color_from_str, rad, sp};
+use crate::theme::{self, rad, sp};
 
 /// Trait abstracting over bar-like data so `daily_bar_chart` works with
 /// types like `DailyBar` (reports).
@@ -25,13 +27,24 @@ pub struct Slice {
     pub percentage: f64,
 }
 
-/// Render a bar chart for daily screen time (values clamped to 0-24h)
-/// filling its container width and height.
+/// Column pitch (px per day) at large ranges: at or above this many days
+/// the bars no longer fit the card and the plot scrolls horizontally
+/// behind a fixed external y-axis.
+const PX_PER_DAY: f32 = 54.0;
+
+/// Largest day count that still fits the card without scrolling
+/// (16 days × 54px ≈ 864px, below a default-width window's card).
+const FIT_DAY_COUNT: usize = 16;
+
+/// Render a bar chart for daily screen time (values clamped to 0-24h).
+///
+/// Small ranges fill the card width (raised `max_band_width` so few bars
+/// are not capped at the kit default 30px). Large ranges scroll
+/// horizontally with a fixed external y-axis column (0h..24h step 2h)
+/// outside the scroller and the kit value axis disabled, so no axis is
+/// drawn twice.
 pub struct DailyBarChart<T: HasBarData + Clone + 'static> {
     pub data: Vec<T>,
-    pub accent: Hsla,
-    pub muted: Hsla,
-    pub border: Hsla,
 }
 
 impl<T: HasBarData + Clone + 'static> RenderOnce for DailyBarChart<T> {
@@ -44,23 +57,91 @@ impl<T: HasBarData + Clone + 'static> RenderOnce for DailyBarChart<T> {
             .into_any_element();
         }
 
-        let accent = self.accent;
-        div()
-            .h(px(300.0))
-            .w_full()
-            .child(
-                BarChart::new(self.data)
-                    .band(|d: &T| d.date().format("%m/%d").to_string())
-                    .value(|d: &T| (d.total_millis() / 3_600_000.0).clamp(0.0, 24.0))
-                    .fill(move |_: &T, _, _, _| accent)
-                    .value_axis(true),
-            )
-            .into_any_element()
+        let fill = cx.theme().chart_2;
+        let n = self.data.len();
+        // Tick count follows the data-driven domain (max 1 tick per hour,
+        // 13 max) so rounded hour labels never duplicate at small maxima.
+        let max_hours = self
+            .data
+            .iter()
+            .map(|d| (d.total_millis() / 3_600_000.0).clamp(0.0, 24.0))
+            .fold(0.0_f64, f64::max);
+        let tick_count = (max_hours.ceil() as usize + 1).clamp(2, 13);
+        let sub_hour = max_hours < 2.0;
+        let chart = |data: Vec<T>, value_axis: bool| {
+            BarChart::new(data)
+                .band(|d: &T| d.date().format("%m/%d").to_string())
+                .value(|d: &T| (d.total_millis() / 3_600_000.0).clamp(0.0, 24.0))
+                .fill(move |_: &T, _, _, _| fill)
+                .tooltip_value(|_: &T, v: f64| gpui::SharedString::from(format!("{v:.1}h")))
+                .value_axis(value_axis)
+                .value_tick_count(tick_count)
+                .value_tick_format(move |v: f64| {
+                    if sub_hour {
+                        format!("{v:.1}h")
+                    } else {
+                        format!("{}h", v.round() as i64)
+                    }
+                })
+                .label_axis(true)
+                .max_band_width(px(200.0))
+                .padding_inner(0.25)
+        };
+
+        if n <= FIT_DAY_COUNT {
+            div()
+                .h(px(300.0))
+                .w_full()
+                .child(chart(self.data, true))
+                .into_any_element()
+        } else {
+            // Fixed y-axis: labels evenly spaced over the plot height.
+            let mut axis_labels: Vec<AnyElement> = (0..=12)
+                .map(|i| {
+                    div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .text_xs()
+                        .text_color(theme::text_muted(cx))
+                        .child(format!("{}h", i * 2))
+                        .into_any_element()
+                })
+                .collect();
+            // Kit paints the value axis top-to-bottom as max..min; our
+            // external column reads top-to-bottom as 24h..0h.
+            axis_labels.reverse();
+
+            h_flex()
+                .h(px(300.0))
+                .gap_2()
+                .child(v_flex().w(px(28.0)).h_full().gap_0().children(axis_labels))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .overflow_x_scrollbar()
+                        .child(
+                            div()
+                                .w(px(n as f32 * PX_PER_DAY))
+                                .h_full()
+                                .child(chart(self.data, false)),
+                        ),
+                )
+                .into_any_element()
+        }
     }
 }
 
 /// Render a donut pie chart with optional legend below it.
+///
+/// `id` must be unique per panel instance: the kit PieChart defaults to a
+/// caller-location element id, so two panels from this one construction
+/// site would share one hover/appear state and flash against each other.
 pub struct PieChartPanel {
+    pub id: &'static str,
     pub slices: Vec<Slice>,
     pub show_legend: bool,
 }
@@ -73,6 +154,22 @@ impl PieChartPanel {
         } else {
             &s.display_name
         }
+    }
+
+    /// Resolve one slice color: explicit hex when the slice carries one,
+    /// otherwise the kit chart palette by slice index.
+    fn slice_colors(cx: &App, slices: &[Slice]) -> Vec<Hsla> {
+        slices
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                if s.color.is_empty() {
+                    theme::chart_color(cx, i)
+                } else {
+                    theme::parse_hex(&s.color).unwrap_or_else(|| theme::chart_color(cx, i))
+                }
+            })
+            .collect()
     }
 }
 
@@ -92,13 +189,25 @@ impl RenderOnce for PieChartPanel {
                 .into_any_element();
         }
 
+        let colors = Self::slice_colors(cx, &self.slices);
+        let keys: Vec<String> = self.slices.iter().map(|s| s.app_class.clone()).collect();
+        let chart_colors = colors.clone();
         let chart = div()
             .h(px(230.0))
             .overflow_hidden()
             .child(
                 PieChart::new(self.slices.to_vec())
+                    .id(self.id)
+                    .interactive(true)
+                    .appear_key(self.id)
                     .value(|s: &Slice| s.percentage as f32)
-                    .color(|s: &Slice| color_from_str(&s.display_name))
+                    .color({
+                        let keys = keys.clone();
+                        move |s: &Slice| {
+                            let ix = keys.iter().position(|k| k == &s.app_class).unwrap_or(0);
+                            chart_colors[ix.min(chart_colors.len() - 1)]
+                        }
+                    })
                     .inner_radius(45.)
                     .outer_radius(80.)
                     .label(|s: &Slice| {
@@ -114,13 +223,13 @@ impl RenderOnce for PieChartPanel {
         let legend_items: Vec<AnyElement> = self
             .slices
             .iter()
-            .map(|s| {
-                let color = color_from_str(&s.display_name);
+            .zip(colors.iter())
+            .map(|(s, color)| {
                 h_flex()
                     .gap_2()
                     .items_center()
                     .w_full()
-                    .child(div().size(px(10.0)).rounded(rad::full()).bg(color))
+                    .child(div().size(px(10.0)).rounded(rad::full()).bg(*color))
                     .child(
                         div()
                             .flex_1()
@@ -134,7 +243,7 @@ impl RenderOnce for PieChartPanel {
             .collect();
 
         let legend = div()
-            .id("chart-legend")
+            .id(format!("chart-legend-{}", self.id))
             .w_full()
             .max_h(px(110.0))
             .overflow_y_scroll()

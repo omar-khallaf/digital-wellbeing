@@ -75,6 +75,7 @@ impl GuiApp {
         let show_time_limit = form.kind == "TimeLimit" || form.kind == "Notify";
         let is_app_target = matches!(target, PolicyTarget::App(_));
         let is_cat_target = matches!(target, PolicyTarget::Category(_));
+        let is_domain_target = matches!(target, PolicyTarget::Domain(_));
 
         let editor = v_flex()
             .gap_3()
@@ -93,11 +94,16 @@ impl GuiApp {
                     target: target.clone(),
                     is_app_target,
                     is_cat_target,
+                    is_domain_target,
                     show_time_limit,
                     app_class_input: self
                         .app_class_input
                         .clone()
                         .expect("app_class_input not initialized"),
+                    domain_input: self
+                        .domain_input
+                        .clone()
+                        .expect("domain_input not initialized"),
                     time_limit_input: self
                         .time_limit_input
                         .clone()
@@ -110,6 +116,17 @@ impl GuiApp {
                 window,
                 cx,
             ))
+            .when(!vm.validation_errors.is_empty(), |el| {
+                el.child(gpui_component::v_flex().gap_1().children(
+                    vm.validation_errors.iter().map(|e| {
+                        div()
+                            .text_xs()
+                            .text_color(theme::danger(&*cx))
+                            .child(e.clone())
+                            .into_any_element()
+                    }),
+                ))
+            })
             .child(RenderOnce::render(
                 ScheduleSection {
                     entity: entity.clone(),

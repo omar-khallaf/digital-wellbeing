@@ -7,7 +7,7 @@ use gpui_component::v_flex;
 use crate::app::App;
 use crate::components::{
     CategoriesSection, DashAppsDelegate, DashTitlesDelegate, PolListDelegate, PolicyHeader,
-    PolicyListCard, RepAppsDelegate, RepTitlesDelegate,
+    PolicyListCard, RepAppsDelegate, RepDomainsDelegate, RepTitlesDelegate,
 };
 use crate::dashboard;
 use crate::policies;
@@ -54,6 +54,7 @@ impl RenderOnce for DashboardContent {
 pub struct ReportsContent {
     pub vm: Option<reports::ReportsViewModel>,
     pub apps_list: Option<Entity<ListState<RepAppsDelegate>>>,
+    pub domains_list: Option<Entity<ListState<RepDomainsDelegate>>>,
     pub titles_list: Option<Entity<ListState<RepTitlesDelegate>>>,
     pub date_opts: reports::DateRangeOptions,
 }
@@ -63,12 +64,13 @@ impl RenderOnce for ReportsContent {
         let Self {
             vm,
             apps_list,
+            domains_list,
             titles_list,
             date_opts,
         } = self;
-        match (&vm, &apps_list, &titles_list) {
-            (Some(vm), Some(apps), Some(titles)) => {
-                reports::render_reports_view(window, cx, vm, apps, titles, date_opts)
+        match (&vm, &apps_list, &domains_list, &titles_list) {
+            (Some(vm), Some(apps), Some(domains), Some(titles)) => {
+                reports::render_reports_view(window, cx, vm, apps, domains, titles, date_opts)
                     .into_any_element()
             }
             _ => RenderOnce::render(LoadingState, window, cx).into_any_element(),

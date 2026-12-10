@@ -8,12 +8,16 @@ pub use repo::{ReportsData, ReportsRepo};
 
 use std::collections::{BTreeMap, HashMap};
 
-use chrono::{NaiveDate, Utc};
-use wellbeing_core::DateRange;
+use chrono::{DateTime, NaiveDate, Utc};
+use wellbeing_core::{AppClass, DateRange, DayEventRow};
 
 use crate::chart::HasBarData;
+use crate::dashboard::DayTimeline;
+use crate::dashboard::build_day_timeline;
 
-use super::domain::{DailyBar, ReportAppEntry, ReportTitleEntry, ReportsViewModel};
+use super::domain::{
+    DailyBar, ReportAppEntry, ReportDomainEntry, ReportTitleEntry, ReportsViewModel,
+};
 
 // ---------------------------------------------------------------------------
 // ViewModel mutation method (Compose-like StateFlow pattern)
@@ -33,7 +37,9 @@ impl ReportsViewModel {
     pub fn recompute_derived(&mut self, range: DateRange) {
         let Some(ref data) = self.data else {
             self.bar_chart.clear();
+            self.day_timelines.clear();
             self.app_list.clear();
+            self.domain_list.clear();
             self.title_list.clear();
             self.total_millis = 0;
             self.top_app = String::new();
@@ -136,6 +142,44 @@ impl ReportsViewModel {
             entry.rank = i + 1;
         }
 
+        // ── Domain list (pre-sorted by total_millis DESC from SQL) ────────────
+        let domain_total: f64 = data
+            .domain_summary
+            .iter()
+            .map(|d| d.total_millis)
+            .sum::<i64>() as f64;
+        let mut domain_list: Vec<ReportDomainEntry> = data
+            .domain_summary
+            .iter()
+            .map(|s| ReportDomainEntry {
+                rank: 0,
+                domain: s.domain.to_string(),
+                total_millis: s.total_millis,
+                percentage: if domain_total > 0.0 {
+                    (s.total_millis as f64 / domain_total) * 100.0
+                } else {
+                    0.0
+                },
+            })
+            .collect();
+        for (i, entry) in domain_list.iter_mut().enumerate() {
+            entry.rank = i + 1;
+        }
+
+        // ── Stacked day timelines: one per day in range, ascending ────────────
+        let app_names: HashMap<String, String> = data
+            .app_categories
+            .iter()
+            .map(|ac| (ac.app_class.to_string(), ac.display_name.clone()))
+            .collect();
+        let day_timelines = build_stacked_timelines(
+            &data.day_events,
+            range,
+            &app_names,
+            Utc::now(),
+            data.day_seed.clone(),
+        );
+
         // ── Top-level KPIs ────────────────────────────────────────────────────
         let top_app = app_list
             .first()
@@ -143,7 +187,9 @@ impl ReportsViewModel {
             .unwrap_or_else(|| "\u{2014}".into());
 
         self.bar_chart = bar_chart;
+        self.day_timelines = day_timelines;
         self.app_list = app_list;
+        self.domain_list = domain_list;
         self.title_list = title_list;
         self.total_millis = total as i64;
         self.top_app = top_app;
@@ -161,5 +207,107 @@ impl HasBarData for DailyBar {
     }
     fn total_millis(&self) -> f64 {
         self.hours_tracked * 3_600_000.0
+    }
+}
+
+/// Build one [`DayTimeline`] per day in `range`, ascending. Events are
+/// split by UTC day in Rust; each day is seeded by the trailing open
+/// Focus of the previous day (chained), starting from the pre-range seed.
+pub fn build_stacked_timelines(
+    events: &[DayEventRow],
+    range: DateRange,
+    app_names: &HashMap<String, String>,
+    now: DateTime<Utc>,
+    seed: Option<(i64, AppClass)>,
+) -> Vec<DayTimeline> {
+    let mut timelines = Vec::new();
+    let mut current_seed = seed;
+    let mut day = range.start;
+    while day <= range.end {
+        let (day_start_ms, day_end_ms) = crate::dashboard::day_bounds_ms(day);
+        let mut day_events: Vec<DayEventRow> = events
+            .iter()
+            .filter(|e| e.timestamp >= day_start_ms && e.timestamp < day_end_ms)
+            .cloned()
+            .collect();
+        timelines.push(build_day_timeline(
+            &mut day_events,
+            day,
+            app_names,
+            now,
+            current_seed.clone(),
+        ));
+        current_seed = crate::dashboard::trailing_open_focus(&day_events, &current_seed);
+        day = day + chrono::Days::new(1);
+    }
+    timelines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wellbeing_core::{DayEventRow, EventType};
+
+    fn row(ts: i64, event_type: EventType, app: &str) -> DayEventRow {
+        DayEventRow {
+            id: 0,
+            timestamp: ts,
+            app_class: AppClass::new(app).expect("valid app class"),
+            title: wellbeing_core::WindowTitle::new(""),
+            event_type,
+            user_id: 0,
+        }
+    }
+
+    fn ms(date: NaiveDate, h: u32) -> i64 {
+        date.and_hms_opt(h, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp_millis()
+    }
+
+    // Given events on two days with an open Focus carrying over midnight
+    // When timelines are stacked over the range
+    // Then each day gets its own timeline and day 2 starts with the seeded app.
+    #[test]
+    fn stacked_timelines_split_by_day_and_chain_seed() {
+        let d1 = NaiveDate::from_ymd_opt(2026, 12, 8).unwrap();
+        let d2 = NaiveDate::from_ymd_opt(2026, 12, 9).unwrap();
+        let names = HashMap::new();
+        let events = vec![
+            row(ms(d1, 23), EventType::Focus, "kitty"),
+            row(ms(d2, 1), EventType::Unfocus, "kitty"),
+            row(ms(d2, 2), EventType::Focus, "firefox"),
+            row(ms(d2, 3), EventType::Unfocus, "firefox"),
+        ];
+        let range = DateRange { start: d1, end: d2 };
+        let now = DateTime::from_timestamp_millis(ms(d2, 4) + 1).unwrap();
+
+        let timelines = build_stacked_timelines(&events, range, &names, now, None);
+
+        assert_eq!(timelines.len(), 2);
+        assert_eq!(timelines[0].date, d1);
+        assert_eq!(timelines[1].date, d2);
+        // Day 2 opens with the seeded kitty block clipped to midnight.
+        assert_eq!(timelines[1].blocks[0].app_class, "kitty");
+        assert_eq!(timelines[1].blocks[0].start.timestamp_millis(), ms(d2, 0));
+    }
+
+    // Given an empty range day
+    // When timelines are stacked
+    // Then the empty day still produces a timeline with no blocks.
+    #[test]
+    fn stacked_timelines_include_empty_days() {
+        let d1 = NaiveDate::from_ymd_opt(2026, 12, 8).unwrap();
+        let range = DateRange {
+            start: d1,
+            end: d1 + chrono::Days::new(2),
+        };
+        let now = DateTime::from_timestamp_millis(ms(d1, 4)).unwrap();
+
+        let timelines = build_stacked_timelines(&[], range, &HashMap::new(), now, None);
+
+        assert_eq!(timelines.len(), 3);
+        assert!(timelines.iter().all(|t| t.blocks.is_empty()));
     }
 }

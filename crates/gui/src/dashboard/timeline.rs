@@ -72,6 +72,44 @@ fn fill_time_gaps(blocks: &mut Vec<TimelineBlock>) {
 /// `seed` is the trailing pre-midnight Focus — the last Focus strictly before
 /// `day_start` with no close/Idle after it — as `(timestamp_millis,
 /// app_class)`. It is trusted regardless of age (no staleness check) and
+/// UTC midnight bounds `[start, end)` in epoch millis for `day`.
+pub fn day_bounds_ms(day: NaiveDate) -> (i64, i64) {
+    let start = day
+        .and_hms_opt(0, 0, 0)
+        .unwrap()
+        .and_utc()
+        .timestamp_millis();
+    let end = (day + chrono::Days::new(1))
+        .and_hms_opt(0, 0, 0)
+        .unwrap()
+        .and_utc()
+        .timestamp_millis();
+    (start, end)
+}
+
+/// Trailing open focus walking `rows` newest-first: the last Focus wins,
+/// any close event ends the interval (`None`), Resume rows are skipped,
+/// and no meaningful row yields `fallback` unchanged.
+pub fn trailing_open_focus(
+    rows: &[DayEventRow],
+    fallback: &Option<(i64, AppClass)>,
+) -> Option<(i64, AppClass)> {
+    for row in rows.iter().rev() {
+        match row.event_type {
+            EventType::Resume => continue,
+            EventType::Focus => return Some((row.timestamp, row.app_class.clone())),
+            EventType::Unfocus
+            | EventType::Idle
+            | EventType::Suspend
+            | EventType::ShutDown
+            | EventType::Locked
+            | EventType::LoggedOut
+            | EventType::Block => return None,
+        }
+    }
+    fallback.clone()
+}
+
 /// clipped to `day_start`, so when seeded and no in-range event precedes the
 /// first close, a block `[day_start, first_close)` is emitted for the seeded
 /// app. `None` leaves unseeded behavior unchanged.

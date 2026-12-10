@@ -11,11 +11,13 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
 use wellbeing_core::{
-    AppCategoryRow, AppUsageSummary, BlockedAppEntry, Category, CategoryUsageSummary, DateRange,
-    TitleUsageSummary,
+    AppCategoryRow, AppUsageSummary, BlockedAppEntry, BlockedDomainEntry, Category,
+    CategoryUsageSummary, DateRange, TitleUsageSummary,
 };
 
-use super::domain::{AppListEntry, BlockCardInfo, DashboardViewModel, Kpis, TitleListEntry};
+use super::domain::{
+    AppListEntry, BlockCardInfo, DashboardViewModel, DomainBlockCardInfo, Kpis, TitleListEntry,
+};
 use crate::chart::Slice;
 use crate::dashboard::timeline::build_day_timeline;
 
@@ -48,6 +50,8 @@ impl DashboardViewModel {
             build_top_apps_from_summary(&data.app_summary, &data.app_categories, &data.blocked);
         self.top_titles = build_top_titles_from_summary(&data.title_summary);
         self.block_cards = build_block_cards(&data.blocked, &app_names);
+        self.domain_block_cards = build_domain_block_cards(&data.blocked_domains);
+        self.bridge_connected = data.bridge_connected;
 
         let now = Utc::now();
         let today = now.date_naive();
@@ -79,6 +83,7 @@ impl DashboardViewModel {
             .collect();
 
         self.block_cards = build_block_cards(&data.blocked, &app_names);
+        self.domain_block_cards = build_domain_block_cards(&data.blocked_domains);
     }
 
     fn clear_derived(&mut self) {
@@ -87,6 +92,8 @@ impl DashboardViewModel {
         self.top_apps.clear();
         self.top_titles.clear();
         self.block_cards.clear();
+        self.domain_block_cards.clear();
+        self.bridge_connected = false;
         self.day_timeline = None;
     }
 }
@@ -107,6 +114,19 @@ pub fn build_block_cards(
                 .get(b.app_class.as_str())
                 .cloned()
                 .unwrap_or_default(),
+            blocked_since: DateTime::from_timestamp_millis(b.blocked_since as i64)
+                .unwrap_or(Utc::now()),
+        })
+        .collect()
+}
+
+/// Domain counterpart of [`build_block_cards`]: the blocked domain itself
+/// is the display name (no app-name lookup for domains).
+pub fn build_domain_block_cards(blocked: &[BlockedDomainEntry]) -> Vec<DomainBlockCardInfo> {
+    blocked
+        .iter()
+        .map(|b| DomainBlockCardInfo {
+            domain: b.domain.to_string(),
             blocked_since: DateTime::from_timestamp_millis(b.blocked_since as i64)
                 .unwrap_or(Utc::now()),
         })
@@ -298,6 +318,31 @@ pub fn compute_kpis(vm: &DashboardViewModel) -> Kpis {
             .map(|t| t.display_name.clone())
             .unwrap_or_else(|| "\u{2014}".into()),
         top_app_millis: top.map(|t| t.total_millis).unwrap_or(0),
-        active_blocks: vm.block_cards.len(),
+        active_blocks: vm.block_cards.len() + vm.domain_block_cards.len(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wellbeing_core::{BlockReason, DomainPattern, PolicyId};
+
+    // Given blocked-domain entries from the daemon
+    // When build_domain_block_cards maps them
+    // Then each card carries the domain string and blocked_since instant.
+    #[test]
+    fn domain_block_cards_carry_domain_and_since() {
+        let blocked = vec![BlockedDomainEntry {
+            domain: DomainPattern::new("youtube.com").expect("valid domain"),
+            policy_id: PolicyId(7),
+            reason: BlockReason::DomainBlock,
+            blocked_since: 1_700_000_000_000,
+        }];
+
+        let cards = build_domain_block_cards(&blocked);
+
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].domain, "youtube.com");
+        assert_eq!(cards[0].blocked_since.timestamp_millis(), 1_700_000_000_000);
     }
 }

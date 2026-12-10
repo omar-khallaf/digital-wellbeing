@@ -52,6 +52,9 @@ pub struct PolicyConfigForm {
     /// Parsed schedule rules from `schedule_json` — UI state, not serialized.
     pub schedules: Vec<TimeWindow>,
     pub app_class: AppClass,
+    /// Target domain pattern — valid when target_type is Domain.
+    /// Sentinel `"unknown"` until the user enters a pattern.
+    pub domain: DomainPattern,
     /// Target category — valid when target_type is Category.
     pub category: Category,
     /// Priority (lower = evaluated first). Default 100.
@@ -68,6 +71,7 @@ impl Default for PolicyConfigForm {
             schedule_json: "[]".into(),
             schedules: vec![],
             app_class: AppClass::new("_").expect("static sentinel is non-empty"),
+            domain: DomainPattern::new("unknown").expect("static sentinel is a valid pattern"),
             category: Category::Uncategorized,
             priority: 100,
             schedule_new_day_mask: 0x7F,

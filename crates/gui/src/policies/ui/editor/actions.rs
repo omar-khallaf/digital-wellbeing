@@ -29,10 +29,10 @@ impl RenderOnce for SaveDeleteButtons {
                     .on_click({
                         let entity = entity.clone();
                         move |_, _window, app| {
-                            let (tl, ai, pr) = {
+                            let (tl, ai, di, pr) = {
                                 let me = entity.read(app);
                                 if me.policy_edit.is_none() {
-                                    (0i64, String::new(), 100i64)
+                                    (0i64, String::new(), String::new(), 100i64)
                                 } else {
                                     let tl = me
                                         .time_limit_input
@@ -44,12 +44,17 @@ impl RenderOnce for SaveDeleteButtons {
                                         .as_ref()
                                         .map(|e| e.read(app).value().to_string())
                                         .unwrap_or_default();
+                                    let di = me
+                                        .domain_input
+                                        .as_ref()
+                                        .map(|e| e.read(app).value().to_string())
+                                        .unwrap_or_default();
                                     let pr = me
                                         .priority_input
                                         .as_ref()
                                         .and_then(|e| e.read(app).value().parse::<i64>().ok())
                                         .unwrap_or(100);
-                                    (tl, ai, pr)
+                                    (tl, ai, di, pr)
                                 }
                             };
                             let repo = entity.read(app).policies_repo.clone();
@@ -58,6 +63,43 @@ impl RenderOnce for SaveDeleteButtons {
                             };
                             let is_admin = entity.read(app).state.mode == RenderMode::Admin;
                             entity.update(app, |this, cx2| {
+                                // Domain patterns are validated at save: an
+                                // invalid pattern aborts before any spawn and
+                                // surfaces in the editor (no silent fallback).
+                                if matches!(
+                                    this.policy_edit.as_ref().map(|(t, _)| t),
+                                    Some(crate::policies::domain::PolicyTarget::Domain(_))
+                                ) {
+                                    match wellbeing_core::DomainPattern::new(&di) {
+                                        Ok(pattern) => {
+                                            if let Some((target, form)) = this.policy_edit.as_mut()
+                                            {
+                                                *target =
+                                                    crate::policies::domain::PolicyTarget::Domain(
+                                                        pattern.clone(),
+                                                    );
+                                                form.domain = pattern;
+                                            }
+                                            if let Some(vm) = this.policies_vm.as_mut() {
+                                                vm.validation_errors.clear();
+                                            }
+                                        }
+                                        Err(e) => {
+                                            let reason = e.to_string();
+                                            let reason = reason
+                                                .strip_prefix("invalid argument: ")
+                                                .unwrap_or(&reason);
+                                            let message = format!(
+                                                "Invalid domain pattern \"{di}\": {reason}"
+                                            );
+                                            if let Some(vm) = this.policies_vm.as_mut() {
+                                                vm.validation_errors = vec![message];
+                                            }
+                                            cx2.notify();
+                                            return;
+                                        }
+                                    }
+                                }
                                 if let Some((_, ref mut form)) = this.policy_edit {
                                     form.time_limit_minutes = tl;
                                     form.app_class = AppClass::new(&ai)

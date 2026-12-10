@@ -117,6 +117,10 @@ pub trait Daemon {
     async fn get_blocked_apps(&self) -> zbus::Result<Vec<BlockedAppEntry>>;
     async fn get_blocked_apps_for_user(&self, uid: u32) -> zbus::Result<Vec<BlockedAppEntry>>;
 
+    /// Whether a browser bridge is registered for the calling user.
+    async fn get_bridge_status(&self) -> zbus::Result<bool>;
+    async fn get_bridge_status_for_user(&self, uid: u32) -> zbus::Result<bool>;
+
     async fn get_blocked_domains(&self) -> zbus::Result<Vec<BlockedDomainEntry>>;
     async fn get_blocked_domains_for_user(&self, uid: u32)
     -> zbus::Result<Vec<BlockedDomainEntry>>;

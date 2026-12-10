@@ -5,7 +5,7 @@
 //! Each D-Bus signal triggers a targeted re-fetch:
 //! - `PolicyChanged` → full fetch via `fetch_all`
 //! - `AppBlocked` → blocked apps only, patches `data.blocked`
-//! - `DomainBlocked` → full fetch via `fetch_all`
+//! - `DomainBlocked` → blocked domains only, patches `data.blocked_domains`
 //! - `UsageUpdated` → full fetch via `fetch_all`
 //!
 //! The `DashboardViewModel` persists across updates (like a Compose ViewModel)
@@ -47,8 +47,9 @@ pub struct FlowState {
 ///
 /// The flow maintains a persistent `DashboardViewModel` that is patched
 /// in-place as D-Bus signals arrive:
-/// - `PolicyChanged` / `DomainBlocked` / `UsageUpdated` / daemon reconnect / manual refresh → full fetch
+/// - `PolicyChanged` / `UsageUpdated` / daemon reconnect / manual refresh → full fetch
 /// - `AppBlocked` → only `get_blocked_apps()`, patches `data.blocked`
+/// - `DomainBlocked` → only `get_blocked_domains()`, patches `data.blocked_domains`
 pub fn spawn_dashboard_flow(
     repo: DashboardRepo,
     state: std::sync::Arc<FlowState>,
@@ -157,12 +158,25 @@ pub fn spawn_dashboard_flow(
                 signal = signal_rx.recv() => {
                     match signal {
                         Some(FlowSignal::PolicyChanged)
-                        | Some(FlowSignal::DomainBlocked)
                         | Some(FlowSignal::UsageUpdated) => {
                             if daemon_available {
                                 gen_cnt += 1;
                                 let my_gen = gen_cnt;
                                 do_full_fetch(&repo, &mut current_vm, &vm_tx, my_gen, &mut gen_cnt).await;
+                            }
+                        }
+                        Some(FlowSignal::DomainBlocked) => {
+                            if daemon_available {
+                                match repo.get_blocked_domains().await {
+                                    Ok(blocked_domains) => {
+                                        if let Some(ref mut data) = current_vm.data {
+                                            data.blocked_domains = blocked_domains;
+                                            current_vm.recompute_blocked();
+                                            let _ = vm_tx.send(Some(current_vm.clone()));
+                                        }
+                                    }
+                                    Err(e) => warn!("dashboard: blocked domains fetch failed: {e}"),
+                                }
                             }
                         }
                         Some(FlowSignal::AppBlocked) => {

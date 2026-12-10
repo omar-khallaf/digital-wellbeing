@@ -3,6 +3,7 @@ use gpui::px;
 use gpui::*;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::h_flex;
+use gpui_component::scroll::ScrollableMask;
 
 use crate::app::App as GuiApp;
 use crate::components::{Card, List, ListState};
@@ -38,6 +39,9 @@ impl RenderOnce for PolicyHeader {
                             this.policy_edit_id = None;
                             this.policy_edit =
                                 Some((PolicyTarget::Any, PolicyConfigForm::default()));
+                            if let Some(vm) = this.policies_vm.as_mut() {
+                                vm.validation_errors.clear();
+                            }
                             cx2.notify();
                         });
                     }),
@@ -56,8 +60,13 @@ impl RenderOnce for PolicyListCard {
             title: Some("Existing Policies".into()),
             children: vec![
                 div()
+                    .relative()
                     .h(px(360.0))
                     .child(List::new(&self.pol_list))
+                    .child(
+                        ScrollableMask::new(Axis::Vertical, self.pol_list.read(cx).scroll_handle())
+                            .id("policies-scroll-mask"),
+                    )
                     .into_any_element(),
             ],
         };

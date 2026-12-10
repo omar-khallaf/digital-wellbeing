@@ -44,6 +44,23 @@ impl DashboardRepo {
             .map_err(Into::into)
     }
 
+    pub async fn get_blocked_domains(&self) -> Result<Vec<BlockedDomainEntry>> {
+        let proxy = self.proxy().await?;
+        timeout(DBUS_TIMEOUT, proxy.get_blocked_domains())
+            .await
+            .map_err(|_| anyhow::anyhow!("timeout: get_blocked_domains"))?
+            .map_err(Into::into)
+    }
+
+    /// Whether a browser bridge is registered for the calling uid.
+    pub async fn get_bridge_status(&self) -> Result<bool> {
+        let proxy = self.proxy().await?;
+        timeout(DBUS_TIMEOUT, proxy.get_bridge_status())
+            .await
+            .map_err(|_| anyhow::anyhow!("timeout: get_bridge_status"))?
+            .map_err(Into::into)
+    }
+
     pub async fn get_day_events(&self, start_ms: i64, end_ms: i64) -> Result<Vec<DayEventRow>> {
         let proxy = self.proxy().await?;
         timeout(DBUS_TIMEOUT, proxy.get_day_events(start_ms, end_ms))
@@ -63,22 +80,7 @@ impl DashboardRepo {
         day_start_ms: i64,
     ) -> Result<Option<(i64, AppClass)>> {
         let rows = self.get_day_events(0, day_start_ms).await?;
-        for row in rows.iter().rev() {
-            match row.event_type {
-                EventType::Resume => continue,
-                EventType::Focus => {
-                    return Ok(Some((row.timestamp, row.app_class.clone())));
-                }
-                EventType::Unfocus
-                | EventType::Idle
-                | EventType::Suspend
-                | EventType::ShutDown
-                | EventType::Locked
-                | EventType::LoggedOut
-                | EventType::Block => return Ok(None),
-            }
-        }
-        Ok(None)
+        Ok(crate::dashboard::trailing_open_focus(&rows, &None))
     }
 
     pub async fn list_categories(&self) -> Result<Vec<Category>> {
@@ -125,19 +127,23 @@ impl DashboardRepo {
         let end = range.end_str();
 
         let today = chrono::Utc::now().date_naive();
-        let day_start_ms = today
-            .and_hms_opt(0, 0, 0)
-            .unwrap()
-            .and_utc()
-            .timestamp_millis();
-        let day_end_ms = (today + chrono::Days::new(1))
-            .and_hms_opt(0, 0, 0)
-            .unwrap()
-            .and_utc()
-            .timestamp_millis();
+        let (day_start_ms, day_end_ms) = crate::dashboard::day_bounds_ms(today);
 
-        let (blocks, day_events, day_seed, cat_summary, cats, app_cats, app_sum, title_sum) = tokio::join!(
+        let (
+            blocks,
+            blocked_domains,
+            bridge,
+            day_events,
+            day_seed,
+            cat_summary,
+            cats,
+            app_cats,
+            app_sum,
+            title_sum,
+        ) = tokio::join!(
             self.get_blocked_apps(),
+            self.get_blocked_domains(),
+            self.get_bridge_status(),
             self.get_day_events(day_start_ms, day_end_ms),
             self.get_pre_midnight_seed(day_start_ms),
             self.get_category_usage_summary(&start, &end),
@@ -151,6 +157,14 @@ impl DashboardRepo {
             blocked: blocks.unwrap_or_else(|e| {
                 warn!("dashboard: get_blocked_apps failed: {e}");
                 vec![]
+            }),
+            blocked_domains: blocked_domains.unwrap_or_else(|e| {
+                warn!("dashboard: get_blocked_domains failed: {e}");
+                vec![]
+            }),
+            bridge_connected: bridge.unwrap_or_else(|e| {
+                warn!("dashboard: get_bridge_status failed: {e}");
+                false
             }),
             day_events: day_events.unwrap_or_else(|e| {
                 warn!("dashboard: get_day_events failed: {e}");
@@ -210,6 +224,9 @@ impl DashboardRepo {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DashboardData {
     pub blocked: Vec<BlockedAppEntry>,
+    pub blocked_domains: Vec<BlockedDomainEntry>,
+    /// Bridge registered for the calling uid at fetch time.
+    pub bridge_connected: bool,
     pub day_events: Vec<DayEventRow>,
     /// Trailing pre-midnight seed: last pre-midnight Focus `(timestamp, app)`
     /// with no close/Idle after it, or `None` when the interval already ended.

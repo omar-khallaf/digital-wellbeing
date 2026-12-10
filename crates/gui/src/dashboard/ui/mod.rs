@@ -7,10 +7,12 @@ mod panels;
 pub use self::charts::*;
 pub use self::panels::*;
 
+use gpui::Axis;
 use gpui::prelude::*;
 use gpui::px;
 use gpui::*;
 use gpui_component::list::ListState;
+use gpui_component::scroll::ScrollableMask;
 use gpui_component::{h_flex, v_flex};
 
 use crate::chart::{EmptyState, PieChartPanel};
@@ -118,6 +120,7 @@ impl RenderOnce for DashboardView {
                                 children: vec![
                                     RenderOnce::render(
                                         PieChartPanel {
+                                            id: "pie-by-app",
                                             slices: self.vm.pie_app.clone(),
                                             show_legend: true,
                                         },
@@ -139,6 +142,7 @@ impl RenderOnce for DashboardView {
                                 children: vec![
                                     RenderOnce::render(
                                         PieChartPanel {
+                                            id: "pie-by-category",
                                             slices: self.vm.pie_category.clone(),
                                             show_legend: true,
                                         },
@@ -160,8 +164,16 @@ impl RenderOnce for DashboardView {
                         title: Some("Top Apps".into()),
                         children: vec![
                             div()
+                                .relative()
                                 .h(px(280.0))
                                 .child(cmp::List::new(&self.apps_list))
+                                .child(
+                                    ScrollableMask::new(
+                                        Axis::Vertical,
+                                        self.apps_list.read(cx).scroll_handle(),
+                                    )
+                                    .id("dash-apps-scroll-mask"),
+                                )
                                 .into_any_element(),
                         ],
                     },
@@ -176,8 +188,16 @@ impl RenderOnce for DashboardView {
                         title: Some("Top Titles".into()),
                         children: vec![
                             div()
+                                .relative()
                                 .h(px(280.0))
                                 .child(cmp::List::new(&self.titles_list))
+                                .child(
+                                    ScrollableMask::new(
+                                        Axis::Vertical,
+                                        self.titles_list.read(cx).scroll_handle(),
+                                    )
+                                    .id("dash-titles-scroll-mask"),
+                                )
                                 .into_any_element(),
                         ],
                     },
@@ -198,6 +218,31 @@ impl RenderOnce for DashboardView {
                                 .map(|c| {
                                     RenderOnce::render(BlockCard { info: c.clone() }, window, cx)
                                         .into_any_element()
+                                })
+                                .collect::<Vec<_>>(),
+                        },
+                        window,
+                        cx,
+                    )
+                    .into_any_element(),
+                )
+            })
+            .when(!self.vm.domain_block_cards.is_empty(), |el| {
+                el.child(
+                    RenderOnce::render(
+                        Card {
+                            title: Some("Blocked Domains".into()),
+                            children: self
+                                .vm
+                                .domain_block_cards
+                                .iter()
+                                .map(|c| {
+                                    RenderOnce::render(
+                                        DomainBlockCard { info: c.clone() },
+                                        window,
+                                        cx,
+                                    )
+                                    .into_any_element()
                                 })
                                 .collect::<Vec<_>>(),
                         },

@@ -146,109 +146,111 @@ async fn main() {
         rep_vm_tx,
     );
 
-    Application::new_inaccessible(gpui_platform::current_platform(false)).run(move |app| {
-        gpui_component::init(app);
-        Theme::sync_system_appearance(None, app);
+    Application::new_inaccessible(gpui_platform::current_platform(false))
+        .with_assets(gpui_kit_assets::Assets)
+        .run(move |app| {
+            gpui_component::init(app);
+            Theme::sync_system_appearance(None, app);
 
-        // Store the reports refresh sender on App so range-change callbacks
-        // can trigger a re-fetch.
-        let reports_refresh_tx = rep_refresh_tx.clone();
+            // Store the reports refresh sender on App so range-change callbacks
+            // can trigger a re-fetch.
+            let reports_refresh_tx = rep_refresh_tx.clone();
 
-        let window_bounds = WindowBounds::centered(None, size(px(1000.), px(720.)), app);
-        let window_options = WindowOptions {
-            window_bounds: Some(window_bounds),
-            kind: WindowKind::Normal,
-            is_movable: true,
-            is_resizable: true,
-            is_minimizable: true,
-            focus: true,
-            show: true,
-            window_background: WindowBackgroundAppearance::Opaque,
-            ..Default::default()
-        };
+            let window_bounds = WindowBounds::centered(None, size(px(1000.), px(720.)), app);
+            let window_options = WindowOptions {
+                window_bounds: Some(window_bounds),
+                kind: WindowKind::Normal,
+                is_movable: true,
+                is_resizable: true,
+                is_minimizable: true,
+                focus: true,
+                show: true,
+                window_background: WindowBackgroundAppearance::Opaque,
+                ..Default::default()
+            };
 
-        app.open_window(window_options, move |window, cx| {
-            let app_view = cx.new(|_cx| {
-                let mut a = App::new(state.clone());
-                a.set_policies_repo(policies_repo);
-                a.set_reports_refresh_tx(reports_refresh_tx);
-                a.set_pol_refresh_tx(pol_refresh_tx.clone());
-                a
-            });
+            app.open_window(window_options, move |window, cx| {
+                let app_view = cx.new(|_cx| {
+                    let mut a = App::new(state.clone());
+                    a.set_policies_repo(policies_repo);
+                    a.set_reports_refresh_tx(reports_refresh_tx);
+                    a.set_pol_refresh_tx(pol_refresh_tx.clone());
+                    a
+                });
 
-            // ── 3 independent per-screen ViewModel receivers ──────────────
-            // Each watches its own watch::channel and applies the latest VM
-            // directly to the App entity.  No merge task, no bundling.
-            // .detach() means the tasks self-clean when the window closes.
+                // ── 3 independent per-screen ViewModel receivers ──────────────
+                // Each watches its own watch::channel and applies the latest VM
+                // directly to the App entity.  No merge task, no bundling.
+                // .detach() means the tasks self-clean when the window closes.
 
-            // Dashboard receiver — skip no-op updates to prevent
-            // unnecessary UI churn and timer re-arming.
-            let entity = app_view.clone();
-            let mut rx = dash_vm_rx.clone();
-            let mut prev_vm: Option<DashboardViewModel> = None;
-            cx.spawn(async move |cx| {
-                while tokio::task::unconstrained(rx.changed()).await.is_ok() {
-                    let vm = rx.borrow_and_update().clone();
-                    if prev_vm.as_ref() != vm.as_ref() {
-                        prev_vm = vm;
-                        entity.update(cx, |app, cx| {
-                            app.set_dashboard_vm(Some(prev_vm.clone().unwrap()));
-                            app.sync_list_delegates(cx);
-                            cx.notify();
-                        });
+                // Dashboard receiver — skip no-op updates to prevent
+                // unnecessary UI churn and timer re-arming.
+                let entity = app_view.clone();
+                let mut rx = dash_vm_rx.clone();
+                let mut prev_vm: Option<DashboardViewModel> = None;
+                cx.spawn(async move |cx| {
+                    while tokio::task::unconstrained(rx.changed()).await.is_ok() {
+                        let vm = rx.borrow_and_update().clone();
+                        if prev_vm.as_ref() != vm.as_ref() {
+                            prev_vm = vm;
+                            entity.update(cx, |app, cx| {
+                                app.set_dashboard_vm(Some(prev_vm.clone().unwrap()));
+                                app.sync_list_delegates(cx);
+                                cx.notify();
+                            });
+                        }
                     }
-                }
-            })
-            .detach();
+                })
+                .detach();
 
-            // Policies receiver — skip no-op updates.
-            let entity = app_view.clone();
-            let mut rx = pol_vm_rx.clone();
-            let mut prev_vm: Option<PoliciesViewModel> = None;
-            cx.spawn(async move |cx| {
-                while tokio::task::unconstrained(rx.changed()).await.is_ok() {
-                    let vm = rx.borrow_and_update().clone();
-                    if prev_vm.as_ref() != vm.as_ref() {
-                        prev_vm = vm;
-                        entity.update(cx, |app, cx| {
-                            app.set_policies_vm(Some(prev_vm.clone().unwrap()));
-                            app.sync_list_delegates(cx);
-                            cx.notify();
-                        });
+                // Policies receiver — skip no-op updates.
+                let entity = app_view.clone();
+                let mut rx = pol_vm_rx.clone();
+                let mut prev_vm: Option<PoliciesViewModel> = None;
+                cx.spawn(async move |cx| {
+                    while tokio::task::unconstrained(rx.changed()).await.is_ok() {
+                        let vm = rx.borrow_and_update().clone();
+                        if prev_vm.as_ref() != vm.as_ref() {
+                            prev_vm = vm;
+                            entity.update(cx, |app, cx| {
+                                app.set_policies_vm(Some(prev_vm.clone().unwrap()));
+                                app.sync_list_delegates(cx);
+                                cx.notify();
+                            });
+                        }
                     }
-                }
-            })
-            .detach();
+                })
+                .detach();
 
-            // Reports receiver — skip no-op updates.
-            let entity = app_view.clone();
-            let mut rx = rep_vm_rx.clone();
-            let mut prev_vm: Option<ReportsViewModel> = None;
-            cx.spawn(async move |cx| {
-                while tokio::task::unconstrained(rx.changed()).await.is_ok() {
-                    let vm = rx.borrow_and_update().clone();
-                    if prev_vm.as_ref() != vm.as_ref() {
-                        prev_vm = vm;
-                        entity.update(cx, |app, cx| {
-                            app.set_reports_vm(Some(prev_vm.clone().unwrap()));
-                            app.sync_list_delegates(cx);
-                            cx.notify();
-                        });
+                // Reports receiver — skip no-op updates.
+                let entity = app_view.clone();
+                let mut rx = rep_vm_rx.clone();
+                let mut prev_vm: Option<ReportsViewModel> = None;
+                cx.spawn(async move |cx| {
+                    while tokio::task::unconstrained(rx.changed()).await.is_ok() {
+                        let vm = rx.borrow_and_update().clone();
+                        if prev_vm.as_ref() != vm.as_ref() {
+                            prev_vm = vm;
+                            entity.update(cx, |app, cx| {
+                                app.set_reports_vm(Some(prev_vm.clone().unwrap()));
+                                app.sync_list_delegates(cx);
+                                cx.notify();
+                            });
+                        }
                     }
-                }
+                })
+                .detach();
+
+                // ── Initial refresh triggers (AFTER receivers registered) ──
+                // Send AFTER receivers are spawned so the initial VM is not missed.
+                // watch receivers catch up via borrow() if the flow sends before
+                // this point, but sending after ensures no race.
+                let _ = dash_refresh_tx.send(());
+                let _ = pol_refresh_tx.send(());
+                let _ = rep_refresh_tx.send(());
+
+                cx.new(|cx| Root::new(app_view, window, cx).bg(cx.theme().background))
             })
-            .detach();
-
-            // ── Initial refresh triggers (AFTER receivers registered) ──
-            // Send AFTER receivers are spawned so the initial VM is not missed.
-            // watch receivers catch up via borrow() if the flow sends before
-            // this point, but sending after ensures no race.
-            let _ = dash_refresh_tx.send(());
-            let _ = pol_refresh_tx.send(());
-            let _ = rep_refresh_tx.send(());
-
-            cx.new(|cx| Root::new(app_view, window, cx).bg(cx.theme().background))
-        })
-        .detach_and_log_err(app);
-    });
+            .detach_and_log_err(app);
+        });
 }

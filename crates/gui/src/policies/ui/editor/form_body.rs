@@ -24,8 +24,10 @@ pub(crate) struct FormBody {
     pub target: PolicyTarget,
     pub is_app_target: bool,
     pub is_cat_target: bool,
+    pub is_domain_target: bool,
     pub show_time_limit: bool,
     pub app_class_input: Entity<InputState>,
+    pub domain_input: Entity<InputState>,
     pub time_limit_input: Entity<InputState>,
     pub priority_input: Entity<InputState>,
 }
@@ -39,16 +41,19 @@ impl RenderOnce for FormBody {
         let target = self.target;
         let is_app_target = self.is_app_target;
         let is_cat_target = self.is_cat_target;
+        let is_domain_target = self.is_domain_target;
         let show_time_limit = self.show_time_limit;
         let app_class_input = self.app_class_input;
+        let domain_input = self.domain_input;
         let time_limit_input = self.time_limit_input;
         let priority_input = self.priority_input;
         let kinds = ["Allow", "Block", "TimeLimit", "Notify"];
         let kind = &form.kind;
 
-        let target_types: [(TargetType, &str); 3] = [
+        let target_types: [(TargetType, &str); 4] = [
             (TargetType::App, "App"),
             (TargetType::Category, "Category"),
+            (TargetType::Domain, "Domain"),
             (TargetType::Any, "Any"),
         ];
         let current_target_label = match target {
@@ -83,10 +88,13 @@ impl RenderOnce for FormBody {
                                             TargetType::Category => {
                                                 *t = PolicyTarget::Category(f.category);
                                             }
+                                            TargetType::Domain => {
+                                                *t = PolicyTarget::Domain(f.domain.clone());
+                                            }
                                             TargetType::Any => {
                                                 *t = PolicyTarget::Any;
                                             }
-                                            _ => {
+                                            TargetType::App => {
                                                 *t = PolicyTarget::App(f.app_class.clone());
                                             }
                                         }
@@ -137,6 +145,21 @@ impl RenderOnce for FormBody {
                                 .child("App ID (window class):"),
                         )
                         .child(Input::new(&app_class_input).cleanable(true).flex_1()),
+                )
+            })
+            .when(is_domain_target, |el| {
+                el.child(
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme::text_primary(cx))
+                                .child("Domain pattern:"),
+                        )
+                        .child(Input::new(&domain_input).cleanable(true).flex_1()),
                 )
             })
             .when(is_cat_target, |el| {

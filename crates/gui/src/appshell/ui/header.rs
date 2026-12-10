@@ -2,18 +2,25 @@ use gpui::prelude::*;
 use gpui::px;
 use gpui::*;
 use gpui_component::ActiveTheme;
+use gpui_component::Sizable;
 use gpui_component::h_flex;
+use gpui_component::tab::{Tab, TabBar};
 
-use crate::appshell::domain::Tab;
+use crate::appshell::domain::Tab as AppTab;
 use crate::theme::*;
 
+/// Top bar: page title + version chip on the left, session mode segmented
+/// control on the right. The mode is detected from the process uid at
+/// startup (`RenderMode::detect`), so both segments are disabled — the
+/// control displays the detected mode, it does not switch it.
 pub struct Header {
-    pub tab: Tab,
+    pub tab: AppTab,
     pub mode: SharedString,
 }
 
 impl RenderOnce for Header {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let is_admin = self.mode.as_ref() == "Admin";
         h_flex()
             .h(px(56.0))
             .px(sp::LG)
@@ -45,12 +52,14 @@ impl RenderOnce for Header {
                     ),
             )
             .child(
-                h_flex().gap_2().items_center().child(
-                    div()
-                        .text_xs()
-                        .text_color(text_label(cx))
-                        .child(format!("{} session", self.mode)),
-                ),
+                TabBar::new("session-mode-tabs")
+                    .segmented()
+                    .small()
+                    .selected_index(if is_admin { 0 } else { 1 })
+                    .children([
+                        Tab::new().label("Admin").disabled(true),
+                        Tab::new().label("User").disabled(true),
+                    ]),
             )
     }
 }

@@ -85,6 +85,12 @@ pub const GET_BLOCKED_DOMAINS_METHOD: &str = "GetBlockedDomains";
 /// Returns blocked domains for a single user.
 pub const GET_BLOCKED_DOMAINS_FOR_USER_METHOD: &str = "GetBlockedDomainsForUser";
 
+/// Returns whether a browser bridge is registered for the calling user.
+pub const GET_BRIDGE_STATUS_METHOD: &str = "GetBridgeStatus";
+
+/// Returns whether a browser bridge is registered for a single user (root only).
+pub const GET_BRIDGE_STATUS_FOR_USER_METHOD: &str = "GetBridgeStatusForUser";
+
 /// Returns per-domain usage aggregated across a date range.
 pub const GET_DOMAIN_USAGE_RANGE_METHOD: &str = "GetDomainUsageRange";
 
@@ -272,6 +278,8 @@ mod tests {
             GET_DOMAIN_USAGE_RANGE_FOR_USER_METHOD,
             "GetDomainUsageRangeForUser"
         );
+        assert_eq!(GET_BRIDGE_STATUS_METHOD, "GetBridgeStatus");
+        assert_eq!(GET_BRIDGE_STATUS_FOR_USER_METHOD, "GetBridgeStatusForUser");
     }
 
     #[test]

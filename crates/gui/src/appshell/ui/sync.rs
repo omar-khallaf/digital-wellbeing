@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 
-use crate::components::{AppBadge, AppEntryView, TitleEntryView};
+use crate::components::{AppBadge, AppEntryView, DomainEntryView, TitleEntryView};
 use crate::theme::*;
 
 use crate::appshell::data::App;
@@ -85,6 +85,23 @@ impl App {
                     .collect(),
             );
             if let Some(list) = &self.rep_apps_list {
+                list.update(cx, |state, _| {
+                    state.delegate_mut().items = entries;
+                });
+            }
+
+            let entries: Arc<Vec<DomainEntryView>> = Arc::new(
+                vm.domain_list
+                    .iter()
+                    .map(|e| DomainEntryView {
+                        rank: e.rank,
+                        domain: e.domain.clone(),
+                        total_millis: e.total_millis,
+                        percentage: e.percentage,
+                    })
+                    .collect(),
+            );
+            if let Some(list) = &self.rep_domains_list {
                 list.update(cx, |state, _| {
                     state.delegate_mut().items = entries;
                 });

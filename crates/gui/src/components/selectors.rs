@@ -1,141 +1,116 @@
-//! Date-range selector component — preset buttons + custom range inputs.
+//! Date-range selector component — kit segmented presets + range DatePicker.
+//!
+//! Presets (7d/14d/30d/90d/Custom) are a kit `TabBar` in segmented variant.
+//! Custom ranges use a single kit range `DatePicker`; the picker only
+//! emits `DatePickerEvent::Change` for complete ranges (pinned-rev
+//! `date_picker.rs` `emit_change` gates on `date.is_complete()`), which
+//! the owner stores as a pending range. Apply is enabled only when a
+//! complete range is pending.
 
-use chrono::NaiveDate;
 use std::sync::Arc;
 
+use chrono::NaiveDate;
 use gpui::prelude::*;
-use gpui::px;
 use gpui::*;
+use gpui_component::Disableable;
+use gpui_component::Sizable;
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::date_picker::DatePicker;
 use gpui_component::h_flex;
-use gpui_component::input::{Input, InputState};
+use gpui_component::tab::{Tab, TabBar};
 use wellbeing_core::DateRange;
-
-use crate::theme::{sp, text_muted};
 
 /// Callback for date range selection changes.
 type OnChangeFn = Arc<dyn Fn(DateRange, &mut App)>;
 /// Callback for toggle actions (e.g. show/hide custom range).
 type OnToggleFn = Arc<dyn Fn(&mut App)>;
 
-/// Time range selector with preset buttons (7d, 14d, 30d, 90d), a custom
-/// date range toggle, and date input fields for arbitrary ranges.
-///
-/// When `show_custom` is true, two date text inputs and an "Apply" button
-/// are shown alongside the presets.
-///
-/// `InputState` entities must be created by the caller (parent) since
-/// creation requires `&mut Window`.
+const PRESET_DAYS: [u32; 4] = [7, 14, 30, 90];
+const PRESET_LABELS: [&str; 4] = ["7d", "14d", "30d", "90d"];
+/// Tab index of the Custom tab.
+const CUSTOM_INDEX: usize = 4;
+
+/// Convert a kit `jiff::civil::Date` to chrono at the boundary.
+pub fn civil_to_naive(date: jiff::civil::Date) -> Option<NaiveDate> {
+    NaiveDate::from_ymd_opt(date.year() as i32, date.month() as u32, date.day() as u32)
+}
+
+/// Time range selector: segmented presets plus, when Custom is active, a
+/// range date picker and an Apply button enabled only for a complete range.
 pub struct TimeRangeSelector {
     pub selected: DateRange,
     pub show_custom: bool,
-    pub custom_start_input: Option<Entity<InputState>>,
-    pub custom_end_input: Option<Entity<InputState>>,
+    pub date_picker: Option<Entity<gpui_component::date_picker::DatePickerState>>,
+    pub apply_enabled: bool,
     pub on_change: OnChangeFn,
     pub on_toggle_custom: OnToggleFn,
+    pub on_apply_custom: OnToggleFn,
 }
 
 impl RenderOnce for TimeRangeSelector {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let preset_specs: &[(&str, &str, u32)] = &[
-            ("7d", "7d", 7),
-            ("14d", "14d", 14),
-            ("30d", "30d", 30),
-            ("90d", "90d", 90),
-        ];
-
-        let preset_buttons: Vec<AnyElement> = preset_specs
+    fn render(self, _: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let tabs: Vec<Tab> = PRESET_LABELS
             .iter()
-            .map(|&(id, label, days)| {
-                let oc = self.on_change.clone();
-                let mut btn = Button::new(id).label(label);
-                if !self.show_custom && self.selected == DateRange::last_n_days(days) {
-                    btn = btn.primary();
-                }
-                btn.on_click(move |_, _, cx| (oc.as_ref())(DateRange::last_n_days(days), cx))
-                    .into_any_element()
-            })
+            .map(|label| Tab::new().label(*label))
+            .chain(std::iter::once(Tab::new().label("Custom")))
             .collect();
 
-        let btn_custom = {
-            let oc = self.on_toggle_custom.clone();
-            let mut btn = Button::new("custom-range").label("Custom");
-            if self.show_custom {
-                btn = btn.primary();
-            }
-            btn.on_click(move |_, _, cx| (oc.as_ref())(cx))
+        let selected_index = if self.show_custom {
+            Some(CUSTOM_INDEX)
+        } else {
+            PRESET_DAYS
+                .iter()
+                .position(|days| self.selected == DateRange::last_n_days(*days))
         };
 
-        let custom_inputs: Option<AnyElement> = if self.show_custom {
-            Some(
+        let oc = self.on_change.clone();
+        let toggle = self.on_toggle_custom.clone();
+        let mut bar = TabBar::new("time-range-tabs")
+            .segmented()
+            .small()
+            .on_click(move |index: &usize, _window, app: &mut App| {
+                if *index == CUSTOM_INDEX {
+                    (toggle.as_ref())(app);
+                } else if let Some(days) = PRESET_DAYS.get(*index) {
+                    (oc.as_ref())(DateRange::last_n_days(*days), app);
+                }
+            })
+            .children(tabs);
+        if let Some(ix) = selected_index {
+            bar = bar.selected_index(ix);
+        }
+
+        let custom_picker: Option<AnyElement> = if self.show_custom {
+            self.date_picker.as_ref().map(|picker| {
                 h_flex()
-                    .gap_1()
+                    .gap_2()
                     .items_center()
                     .child(
-                        Input::new(
-                            self.custom_start_input
-                                .as_ref()
-                                .expect("custom_start_input is None"),
-                        )
-                        .w(px(150.0)),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(text_muted(cx))
-                            .px(sp::XS)
-                            .child("to"),
-                    )
-                    .child(
-                        Input::new(
-                            self.custom_end_input
-                                .as_ref()
-                                .expect("custom_end_input is None"),
-                        )
-                        .w(px(150.0)),
+                        DatePicker::new(picker)
+                            .number_of_months(2)
+                            .placeholder("Select range")
+                            .cleanable(true),
                     )
                     .child({
-                        let oc = self.on_change.clone();
-                        let start_clone = self.custom_start_input.clone();
-                        let end_clone = self.custom_end_input.clone();
-                        Button::new("apply-custom")
+                        let apply = self.on_apply_custom.clone();
+                        Button::new("apply-custom-range")
                             .label("Apply")
                             .primary()
-                            .on_click(move |_, _, app| {
-                                let start_str = start_clone
-                                    .as_ref()
-                                    .map(|e| e.read(app).value().to_string())
-                                    .unwrap_or_default();
-                                let end_str = end_clone
-                                    .as_ref()
-                                    .map(|e| e.read(app).value().to_string())
-                                    .unwrap_or_default();
-                                if let (Ok(start_date), Ok(end_date)) = (
-                                    NaiveDate::parse_from_str(&start_str, "%Y-%m-%d"),
-                                    NaiveDate::parse_from_str(&end_str, "%Y-%m-%d"),
-                                ) && start_date <= end_date
-                                {
-                                    (oc.as_ref())(
-                                        DateRange {
-                                            start: start_date,
-                                            end: end_date,
-                                        },
-                                        app,
-                                    );
-                                }
-                            })
+                            .disabled(!self.apply_enabled)
+                            .on_click(move |_, _, app| (apply.as_ref())(app))
                     })
-                    .into_any(),
-            )
+                    .into_any_element()
+            })
         } else {
             None
         };
 
-        h_flex()
+        // Tabs on the first line; the picker + Apply get their own row so
+        // they stay reachable at narrow window widths.
+        gpui_component::v_flex()
             .gap_2()
-            .children(preset_buttons)
-            .child(btn_custom)
-            .when_some(custom_inputs, |el, inputs| el.child(inputs))
+            .child(bar)
+            .when_some(custom_picker, |el, picker| el.child(picker))
             .into_any_element()
     }
 }

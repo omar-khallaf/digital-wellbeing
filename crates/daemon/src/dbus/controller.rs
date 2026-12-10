@@ -82,6 +82,11 @@ impl BridgeRegistry {
         tracing::info!(?instance_id, ?uid, "bridge registered");
     }
 
+    /// Whether a bridge is currently registered for `uid`.
+    pub fn contains_uid(&self, uid: &Uid) -> bool {
+        self.by_uid.contains_key(uid)
+    }
+
     /// Remove a bridge registration; returns its uid when it was present.
     pub fn unregister(&mut self, instance_id: &PluginInstanceId) -> Option<Uid> {
         let client = self.clients.remove(instance_id)?;
@@ -173,5 +178,24 @@ impl DaemonInterface {
             policy_tx,
             tokio_handle,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Given a registry with a bridge recorded for uid 1000
+    // When contains_uid is queried for 1000 and for 1001
+    // Then only the registered uid reports a connected bridge.
+    #[test]
+    fn contains_uid_reports_registered_uid_only() {
+        let mut registry = BridgeRegistry::new();
+        registry
+            .by_uid
+            .insert(Uid(1000), PluginInstanceId::new("bridge-alive"));
+
+        assert!(registry.contains_uid(&Uid(1000)));
+        assert!(!registry.contains_uid(&Uid(1001)));
     }
 }

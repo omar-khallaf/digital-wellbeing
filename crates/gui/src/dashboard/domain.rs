@@ -36,6 +36,12 @@ pub struct BlockCardInfo {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct DomainBlockCardInfo {
+    pub domain: String,
+    pub blocked_since: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct TimelineBlock {
     pub app_class: String,
     pub display_name: String,
@@ -70,6 +76,9 @@ pub struct DashboardViewModel {
     pub pie_category: Vec<Slice>,
     pub top_apps: Vec<AppListEntry>,
     pub block_cards: Vec<BlockCardInfo>,
+    pub domain_block_cards: Vec<DomainBlockCardInfo>,
+    /// Whether a browser bridge is registered for this uid (daemon poll).
+    pub bridge_connected: bool,
     /// Day-timeline focus blocks and gaps (optional, loaded on demand).
     pub day_timeline: Option<DayTimeline>,
     pub top_titles: Vec<TitleListEntry>,
@@ -87,6 +96,8 @@ impl Default for DashboardViewModel {
             pie_category: Vec::new(),
             top_apps: Vec::new(),
             block_cards: Vec::new(),
+            domain_block_cards: Vec::new(),
+            bridge_connected: false,
             day_timeline: None,
             top_titles: Vec::new(),
         }

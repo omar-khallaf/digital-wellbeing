@@ -48,11 +48,21 @@ pub fn theme_of(cx: &App) -> &Theme {
     Theme::global(cx)
 }
 
-/// Semantic surface used for cards / panels.
+/// Semantic surface used for cards / panels: the kit group-box token.
 pub fn surface(cx: &App) -> Hsla {
-    // Slightly lifted from the window background for depth.
-    let bg = Theme::global(cx).background;
-    lift(bg, 0.04)
+    Theme::global(cx).group_box
+}
+
+/// Chart series color by index from the kit `chart_1..chart_5` palette.
+pub fn chart_color(cx: &App, index: usize) -> Hsla {
+    let t = Theme::global(cx);
+    match index % 5 {
+        0 => t.chart_1,
+        1 => t.chart_2,
+        2 => t.chart_3,
+        3 => t.chart_4,
+        _ => t.chart_5,
+    }
 }
 
 /// Card border color.
@@ -67,13 +77,12 @@ pub fn text_primary(cx: &App) -> Hsla {
 
 /// Secondary text (labels, captions).
 pub fn text_secondary(cx: &App) -> Hsla {
-    Theme::global(cx).muted
+    Theme::global(cx).muted_foreground
 }
 
 /// Muted / tertiary text (hints, disabled).
 pub fn text_muted(cx: &App) -> Hsla {
-    let fg = Theme::global(cx).foreground;
-    with_alpha(fg, 0.45)
+    with_alpha(Theme::global(cx).muted_foreground, 0.75)
 }
 
 /// Brand accent (links, active indicators, highlights).
@@ -108,51 +117,19 @@ pub fn chart_text(cx: &App) -> Hsla {
     with_alpha(fg, 0.70)
 }
 
-/// Medium-emphasis label text — foreground at 65% opacity.
-///
-/// Sits between `text_primary` (100%) and `text_muted` (45%) for metadata
-/// like percentages, session labels, and record counts where `text_secondary`
-/// (theme `muted`) is too faint but full `text_primary` is too loud.
+/// Medium-emphasis label text for metadata like percentages and counts.
 pub fn text_label(cx: &App) -> Hsla {
-    let fg = Theme::global(cx).foreground;
-    with_alpha(fg, 0.65)
+    with_alpha(Theme::global(cx).muted_foreground, 0.85)
 }
 
-/// Primary indicator color — optimized for small foreground elements
-/// (dots, badges) on [`surface()`] in both light and dark themes.
+/// Primary indicator color for small foreground elements (dots, badges).
 pub fn primary(cx: &App) -> Hsla {
-    adjust_for_surface(cx, accent(cx))
+    Theme::global(cx).chart_1
 }
 
-/// Secondary indicator color — same guarantee as [`primary()`] but
-/// derived from the info palette for lower visual weight.
+/// Secondary indicator color for small foreground elements.
 pub fn secondary(cx: &App) -> Hsla {
-    adjust_for_surface(cx, info(cx))
-}
-
-/// Push a color's lightness away from the surface background (≥0.25 delta)
-/// and ensure strong saturation + full opacity so small elements stay
-/// visible in both light and dark themes.
-fn adjust_for_surface(cx: &App, c: Hsla) -> Hsla {
-    let bg = Theme::global(cx).background;
-    let srf_l = (bg.l + 0.04).clamp(0.0, 1.0);
-    let delta = 0.25;
-    let mut out = c;
-    if (out.l - srf_l).abs() < delta {
-        out.l = if out.l > srf_l {
-            (srf_l + delta).min(1.0)
-        } else {
-            (srf_l - delta).max(0.0)
-        };
-    }
-    out.s = out.s.max(0.5);
-    out.a = 1.0;
-    out
-}
-
-fn lift(mut c: Hsla, amount: f32) -> Hsla {
-    c.l = (c.l + amount).clamp(0.0, 1.0);
-    c
+    Theme::global(cx).chart_2
 }
 
 fn with_alpha(mut c: Hsla, a: f32) -> Hsla {

@@ -57,6 +57,35 @@ impl ReportsRepo {
             .map_err(Into::into)
     }
 
+    /// Fetch aggregated per-domain totals across a date range, sorted by total_millis DESC.
+    pub async fn get_domain_usage_range(
+        &self,
+        start: &str,
+        end: &str,
+    ) -> Result<Vec<DomainUsageSummary>> {
+        let proxy = self.proxy().await?;
+        timeout(DBUS_TIMEOUT, proxy.get_domain_usage_range(start, end))
+            .await
+            .map_err(|_| anyhow::anyhow!("timeout: get_domain_usage_range"))?
+            .map_err(Into::into)
+    }
+
+    pub async fn get_day_events(&self, start_ms: i64, end_ms: i64) -> Result<Vec<DayEventRow>> {
+        let proxy = self.proxy().await?;
+        timeout(DBUS_TIMEOUT, proxy.get_day_events(start_ms, end_ms))
+            .await
+            .map_err(|_| anyhow::anyhow!("timeout: get_day_events"))?
+            .map_err(Into::into)
+    }
+
+    /// Fetch the trailing pre-range seed: the last Focus strictly before
+    /// `range_start_ms` with no close/Idle after it (mirrors
+    /// `DashboardRepo::get_pre_midnight_seed`).
+    pub async fn get_pre_range_seed(&self, range_start_ms: i64) -> Result<Option<(i64, AppClass)>> {
+        let rows = self.get_day_events(0, range_start_ms).await?;
+        Ok(crate::dashboard::trailing_open_focus(&rows, &None))
+    }
+
     /// Fetch aggregated per-title totals across a date range, sorted by total_millis DESC.
     pub async fn get_title_usage_summary(
         &self,
@@ -78,11 +107,25 @@ impl ReportsRepo {
         let start = range.start_str();
         let end = range.end_str();
 
-        let (daily_totals, app_cats, app_summary, title_summary) = tokio::join!(
+        let range_start_ms = crate::dashboard::day_bounds_ms(range.start).0;
+        let range_end_ms = crate::dashboard::day_bounds_ms(range.end).1;
+
+        let (
+            daily_totals,
+            app_cats,
+            app_summary,
+            title_summary,
+            domain_summary,
+            day_events,
+            day_seed,
+        ) = tokio::join!(
             self.get_daily_bar_totals(&start, &end),
             self.get_app_categories(),
             self.get_app_usage_summary(&start, &end),
             self.get_title_usage_summary(&start, &end),
+            self.get_domain_usage_range(&start, &end),
+            self.get_day_events(range_start_ms, range_end_ms),
+            self.get_pre_range_seed(range_start_ms),
         );
 
         Ok(ReportsData {
@@ -102,6 +145,18 @@ impl ReportsRepo {
                 warn!("reports: get_title_usage_summary failed: {e}");
                 vec![]
             }),
+            domain_summary: domain_summary.unwrap_or_else(|e| {
+                warn!("reports: get_domain_usage_range failed: {e}");
+                vec![]
+            }),
+            day_events: day_events.unwrap_or_else(|e| {
+                warn!("reports: get_day_events failed: {e}");
+                vec![]
+            }),
+            day_seed: day_seed.unwrap_or_else(|e| {
+                warn!("reports: get_pre_range_seed failed: {e}");
+                None
+            }),
         })
     }
 }
@@ -116,4 +171,10 @@ pub struct ReportsData {
     pub app_summary: Vec<AppUsageSummary>,
     /// Pre-aggregated per-title totals, sorted by total_millis DESC from SQL.
     pub title_summary: Vec<TitleUsageSummary>,
+    /// Pre-aggregated per-domain totals, sorted by total_millis DESC from SQL.
+    pub domain_summary: Vec<DomainUsageSummary>,
+    /// Raw day events across the whole range, split per day by the VM.
+    pub day_events: Vec<DayEventRow>,
+    /// Trailing pre-range seed (last open Focus before the range).
+    pub day_seed: Option<(i64, AppClass)>,
 }
