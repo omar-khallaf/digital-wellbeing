@@ -154,7 +154,7 @@ async fn main() {
         // can trigger a re-fetch.
         let reports_refresh_tx = rep_refresh_tx.clone();
 
-        let window_bounds = WindowBounds::centered(size(px(1000.), px(720.)), app);
+        let window_bounds = WindowBounds::centered(None, size(px(1000.), px(720.)), app);
         let window_options = WindowOptions {
             window_bounds: Some(window_bounds),
             kind: WindowKind::Normal,
@@ -249,6 +249,6 @@ async fn main() {
 
             cx.new(|cx| Root::new(app_view, window, cx).bg(cx.theme().background))
         })
-        .expect("failed to open window");
+        .detach_and_log_err(app);
     });
 }

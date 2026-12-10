@@ -25,7 +25,7 @@ impl GuiApp {
     pub fn render_policies(
         &mut self,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<'_, Self>,
         vm: &PoliciesViewModel,
     ) -> AnyElement {
         let entity = cx.entity();
@@ -106,7 +106,7 @@ impl RenderOnce for EmptyHint {
 pub fn render_policies_view(
     this: &mut GuiApp,
     window: &mut Window,
-    cx: &mut Context<GuiApp>,
+    cx: &mut Context<'_, GuiApp>,
     vm: &PoliciesViewModel,
 ) -> AnyElement {
     this.render_policies(window, cx, vm)

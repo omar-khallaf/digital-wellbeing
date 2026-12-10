@@ -30,7 +30,7 @@ impl ListDelegate for DashAppsDelegate {
         &mut self,
         ix: IndexPath,
         _window: &mut gpui::Window,
-        cx: &mut gpui::Context<ListState<Self>>,
+        cx: &mut gpui::Context<'_, ListState<Self>>,
     ) -> Option<Self::Item> {
         let entry = self.items.get(ix.row)?;
         Some(
@@ -48,7 +48,7 @@ impl ListDelegate for DashAppsDelegate {
         &mut self,
         _ix: Option<IndexPath>,
         _: &mut gpui::Window,
-        _: &mut gpui::Context<ListState<Self>>,
+        _: &mut gpui::Context<'_, ListState<Self>>,
     ) {
     }
 }
@@ -74,7 +74,7 @@ impl ListDelegate for DashTitlesDelegate {
         &mut self,
         ix: IndexPath,
         _window: &mut gpui::Window,
-        cx: &mut gpui::Context<ListState<Self>>,
+        cx: &mut gpui::Context<'_, ListState<Self>>,
     ) -> Option<Self::Item> {
         let entry = self.items.get(ix.row)?;
         Some(
@@ -92,7 +92,7 @@ impl ListDelegate for DashTitlesDelegate {
         &mut self,
         _ix: Option<IndexPath>,
         _: &mut gpui::Window,
-        _: &mut gpui::Context<ListState<Self>>,
+        _: &mut gpui::Context<'_, ListState<Self>>,
     ) {
     }
 }
@@ -118,7 +118,7 @@ impl ListDelegate for RepAppsDelegate {
         &mut self,
         ix: IndexPath,
         _window: &mut gpui::Window,
-        cx: &mut gpui::Context<ListState<Self>>,
+        cx: &mut gpui::Context<'_, ListState<Self>>,
     ) -> Option<Self::Item> {
         let entry = self.items.get(ix.row)?;
         Some(
@@ -136,7 +136,7 @@ impl ListDelegate for RepAppsDelegate {
         &mut self,
         _ix: Option<IndexPath>,
         _: &mut gpui::Window,
-        _: &mut gpui::Context<ListState<Self>>,
+        _: &mut gpui::Context<'_, ListState<Self>>,
     ) {
     }
 }
@@ -162,7 +162,7 @@ impl ListDelegate for RepTitlesDelegate {
         &mut self,
         ix: IndexPath,
         _window: &mut gpui::Window,
-        cx: &mut gpui::Context<ListState<Self>>,
+        cx: &mut gpui::Context<'_, ListState<Self>>,
     ) -> Option<Self::Item> {
         let entry = self.items.get(ix.row)?;
         Some(
@@ -180,7 +180,7 @@ impl ListDelegate for RepTitlesDelegate {
         &mut self,
         _ix: Option<IndexPath>,
         _: &mut gpui::Window,
-        _: &mut gpui::Context<ListState<Self>>,
+        _: &mut gpui::Context<'_, ListState<Self>>,
     ) {
     }
 }

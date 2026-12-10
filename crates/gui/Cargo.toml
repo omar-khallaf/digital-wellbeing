@@ -15,12 +15,12 @@ serde_json.workspace = true
 chrono.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-nix = { version = "0.31", features = ["user"] }
+nix = { version = "0.32", features = ["user"] }
 futures = "0.3"
 zbus.workspace = true
-gpui = { git = "https://github.com/zed-industries/zed", optional = true }
-gpui_platform = { git = "https://github.com/zed-industries/zed", optional = true, features = ["wayland"] }
-gpui-component = { git = "https://github.com/longbridge/gpui-component", optional = true }
+gpui = { version = "=0.3.0", optional = true }
+gpui_platform = { version = "=0.3.0", features = ["wayland", "x11"], optional = true }
+gpui-component = { git = "https://github.com/longbridge/gpui-kit", rev = "38686fcff7d9c1224bfe327c2cf4c4c9d9bd337f", features = ["gpui-pre"], optional = true }
 
 [features]
 default = ["gui-gpui"]

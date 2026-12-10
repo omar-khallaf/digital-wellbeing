@@ -30,7 +30,7 @@ impl GuiApp {
     pub fn render_editor(
         &self,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<'_, Self>,
         vm: &PoliciesViewModel,
         entity: Entity<Self>,
     ) -> AnyElement {

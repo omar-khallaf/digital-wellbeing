@@ -14,7 +14,7 @@ impl App {
     pub(crate) fn content_area(
         &mut self,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<'_, Self>,
         active_tab: Tab,
     ) -> AnyElement {
         let state = self.state.clone();

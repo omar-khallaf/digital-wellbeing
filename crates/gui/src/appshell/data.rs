@@ -110,7 +110,7 @@ impl App {
         }
     }
 
-    pub fn switch_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+    pub fn switch_tab(&mut self, tab: Tab, cx: &mut Context<'_, Self>) {
         self.active_tab = tab;
         cx.notify();
     }
@@ -169,7 +169,7 @@ impl App {
     pub(crate) fn ensure_custom_range_inputs(
         &mut self,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<'_, Self>,
     ) {
         if self.custom_start_input.is_none() {
             let entity = cx.new(|cx| InputState::new(window, cx).placeholder("YYYY-MM-DD"));
@@ -197,7 +197,7 @@ impl App {
     pub(crate) fn ensure_policy_editor_inputs(
         &mut self,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<'_, Self>,
     ) {
         let Some((_, form)) = &self.policy_edit else {
             self.time_limit_input = None;
@@ -226,7 +226,7 @@ impl App {
                  state: &Entity<InputState>,
                  event: &NumberInputEvent,
                  window: &mut Window,
-                 cx: &mut Context<App>| {
+                 cx: &mut Context<'_, App>| {
                     match event {
                         NumberInputEvent::Step(StepAction::Increment) => {
                             let cur = state.read(cx).value().parse::<i64>().unwrap_or(0);
@@ -272,7 +272,7 @@ impl App {
                 |this: &mut App,
                  state: Entity<InputState>,
                  event: &InputEvent,
-                 cx: &mut Context<App>| {
+                 cx: &mut Context<'_, App>| {
                     if let InputEvent::Change = event {
                         let val = state.read(cx).value().to_string();
                         if let Some((_, ref mut form)) = this.policy_edit {
@@ -301,7 +301,7 @@ impl App {
                  state: &Entity<InputState>,
                  event: &NumberInputEvent,
                  window: &mut Window,
-                 cx: &mut Context<App>| {
+                 cx: &mut Context<'_, App>| {
                     match event {
                         NumberInputEvent::Step(StepAction::Increment) => {
                             let cur = state.read(cx).value().parse::<i64>().unwrap_or(100);
@@ -368,7 +368,7 @@ impl App {
     pub(crate) fn ensure_policy_schedule_inputs(
         &mut self,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<'_, Self>,
     ) {
         if self.schedule_start_hour.is_none() {
             let entity = cx.new(|cx| InputState::new(window, cx).placeholder("0-23"));

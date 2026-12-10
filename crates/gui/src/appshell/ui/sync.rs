@@ -10,7 +10,7 @@ use crate::appshell::data::App;
 impl App {
     /// Pre-compute `AppEntryView` / `TitleEntryView` lists and push them into
     /// the gpui-component `List` delegates so they render fresh data.
-    pub fn sync_list_delegates(&mut self, cx: &mut Context<Self>) {
+    pub fn sync_list_delegates(&mut self, cx: &mut Context<'_, Self>) {
         if let Some(ref vm) = self.dashboard_vm {
             let entries: Arc<Vec<AppEntryView>> = Arc::new(
                 vm.top_apps

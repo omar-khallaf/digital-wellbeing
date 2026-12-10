@@ -2,7 +2,7 @@
   description = "Digital Wellbeing — system daemon, GUI, and Hyprland plugin";
 
   inputs = {
-    nixpkgs.url = "github:nixos/nixpkgs/26.05";
+    nixpkgs.url = "github:nixos/nixpkgs/26.11";
     flake-parts.url = "github:hercules-ci/flake-parts";
   };
 
@@ -147,35 +147,10 @@
           cargoLock = {
             lockFile = ./Cargo.lock;
             outputHashes = {
-              "collections-0.1.0" = "sha256-TQknUZJvQ4/c++NymuKY1Et/x7iDmjtobAGFHDYICRg=";
-              "derive_refineable-0.1.0" = "sha256-TQknUZJvQ4/c++NymuKY1Et/x7iDmjtobAGFHDYICRg=";
-              "gpui-0.2.2" = "sha256-TQknUZJvQ4/c++NymuKY1Et/x7iDmjtobAGFHDYICRg=";
-              "gpui-component-0.5.2" = "sha256-7nLq2YnLzoyMi2kuAT5C2CvarisJsueKe/4595CYNTw=";
-              "gpui-component-assets-0.5.1" = "sha256-7nLq2YnLzoyMi2kuAT5C2CvarisJsueKe/4595CYNTw=";
-              "gpui-component-macros-0.5.1" = "sha256-7nLq2YnLzoyMi2kuAT5C2CvarisJsueKe/4595CYNTw=";
-              "gpui_linux-0.1.0" = "sha256-TQknUZJvQ4/c++NymuKY1Et/x7iDmjtobAGFHDYICRg=";
-              "gpui_macos-0.1.0" = "sha256-TQknUZJvQ4/c++NymuKY1Et/x7iDmjtobAGFHDYICRg=";
-              "gpui_macros-0.1.0" = "sha256-TQknUZJvQ4/c++NymuKY1Et/x7iDmjtobAGFHDYICRg=";
-              "gpui_platform-0.1.0" = "sha256-TQknUZJvQ4/c++NymuKY1Et/x7iDmjtobAGFHDYICRg=";
-              "gpui_shared_string-0.1.0" = "sha256-TQknUZJvQ4/c++NymuKY1Et/x7iDmjtobAGFHDYICRg=";
-              "gpui_util-0.1.0" = "sha256-TQknUZJvQ4/c++NymuKY1Et/x7iDmjtobAGFHDYICRg=";
-              "gpui_web-0.1.0" = "sha256-TQknUZJvQ4/c++NymuKY1Et/x7iDmjtobAGFHDYICRg=";
-              "gpui_wgpu-0.1.0" = "sha256-TQknUZJvQ4/c++NymuKY1Et/x7iDmjtobAGFHDYICRg=";
-              "gpui_windows-0.1.0" = "sha256-TQknUZJvQ4/c++NymuKY1Et/x7iDmjtobAGFHDYICRg=";
-              "http_client-0.1.0" = "sha256-TQknUZJvQ4/c++NymuKY1Et/x7iDmjtobAGFHDYICRg=";
-              "media-0.1.0" = "sha256-TQknUZJvQ4/c++NymuKY1Et/x7iDmjtobAGFHDYICRg=";
-              "perf-0.1.0" = "sha256-TQknUZJvQ4/c++NymuKY1Et/x7iDmjtobAGFHDYICRg=";
-              "refineable-0.1.0" = "sha256-TQknUZJvQ4/c++NymuKY1Et/x7iDmjtobAGFHDYICRg=";
-              "scheduler-0.1.0" = "sha256-TQknUZJvQ4/c++NymuKY1Et/x7iDmjtobAGFHDYICRg=";
-              "sum_tree-0.1.0" = "sha256-TQknUZJvQ4/c++NymuKY1Et/x7iDmjtobAGFHDYICRg=";
-              "util_macros-0.1.0" = "sha256-TQknUZJvQ4/c++NymuKY1Et/x7iDmjtobAGFHDYICRg=";
-              "wasm_thread-0.3.3" = "sha256-+lRLCIk0S6Y5ORYjDKsYYHia2FtoSoh+rWkQh7mnPBE=";
-              "zed-font-kit-0.14.1-zed" = "sha256-KXygi0olNQi5yM8eaJVykNDtbPMDjT+cWPBF8UrtXR4=";
-              "zed-reqwest-0.12.15-zed" = "sha256-p4SiUrOrbTlk/3bBrzN/mq/t+1Gzy2ot4nso6w6S+F8=";
-              "zed-scap-0.0.8-zed" = "sha256-BihiQHlal/eRsktyf0GI3aSWsUCW7WcICMsC2Xvb7kw=";
-              "zlog-0.1.0" = "sha256-TQknUZJvQ4/c++NymuKY1Et/x7iDmjtobAGFHDYICRg=";
-              "ztracing-0.1.0" = "sha256-TQknUZJvQ4/c++NymuKY1Et/x7iDmjtobAGFHDYICRg=";
-              "ztracing_macro-0.1.0" = "sha256-TQknUZJvQ4/c++NymuKY1Et/x7iDmjtobAGFHDYICRg=";
+              "gpui-base-0.13.0" = "sha256-0+4KWSWCe9SuCqA5t5MpJIgxDCZXMUxzN3HrtXTu30A=";
+              "gpui-component-0.13.0" = "sha256-0+4KWSWCe9SuCqA5t5MpJIgxDCZXMUxzN3HrtXTu30A=";
+              "gpui-component-macros-0.13.0" = "sha256-0+4KWSWCe9SuCqA5t5MpJIgxDCZXMUxzN3HrtXTu30A=";
+              "gpui-kit-assets-0.13.0" = "sha256-0+4KWSWCe9SuCqA5t5MpJIgxDCZXMUxzN3HrtXTu30A=";
             };
           };
         in

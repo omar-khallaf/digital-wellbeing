@@ -59,7 +59,7 @@ impl ListDelegate for PolListDelegate {
         &mut self,
         section: usize,
         _: &mut gpui::Window,
-        cx: &mut gpui::Context<ListState<Self>>,
+        cx: &mut gpui::Context<'_, ListState<Self>>,
     ) -> Option<impl gpui::IntoElement> {
         let types = self.distinct_types();
         let t = *types.get(section)?;
@@ -84,7 +84,7 @@ impl ListDelegate for PolListDelegate {
         &mut self,
         ix: IndexPath,
         _: &mut gpui::Window,
-        cx: &mut gpui::Context<ListState<Self>>,
+        cx: &mut gpui::Context<'_, ListState<Self>>,
     ) -> Option<Self::Item> {
         let types = self.distinct_types();
         let t = *types.get(ix.section)?;
@@ -216,7 +216,7 @@ impl ListDelegate for PolListDelegate {
     fn render_empty(
         &mut self,
         _: &mut gpui::Window,
-        cx: &mut gpui::Context<ListState<Self>>,
+        cx: &mut gpui::Context<'_, ListState<Self>>,
     ) -> impl gpui::IntoElement {
         gpui::div()
             .text_sm()
@@ -230,7 +230,7 @@ impl ListDelegate for PolListDelegate {
         &mut self,
         _ix: Option<IndexPath>,
         _: &mut gpui::Window,
-        _: &mut gpui::Context<ListState<Self>>,
+        _: &mut gpui::Context<'_, ListState<Self>>,
     ) {
     }
 }

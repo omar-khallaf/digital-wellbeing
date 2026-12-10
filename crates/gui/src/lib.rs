@@ -1,7 +1,7 @@
 //! wellbeing-gui — Digital Wellbeing desktop UI.
 //!
 //! Binary structure:
-//! - `main.rs` — entry point (gpui::run + background tokio)
+//! - `main.rs` — entry point (Application::new_inaccessible + background tokio)
 //! - `app.rs` — app shell (TitleBar, TabBar, Admin/User mode)
 //! - `dbus/` — `DaemonClient` + `SignalCoalescer` + signal subscription
 //! - `dashboard/` — Dashboard ViewModel + gpui components

@@ -29,7 +29,7 @@ use crate::components::{
 use super::data::App;
 
 impl Render for App {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         self.ensure_policy_editor_inputs(window, cx);
         self.ensure_policy_schedule_inputs(window, cx);
         self.ensure_custom_range_inputs(window, cx);

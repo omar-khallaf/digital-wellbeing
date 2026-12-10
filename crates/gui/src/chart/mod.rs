@@ -4,14 +4,10 @@
 use chrono::NaiveDate;
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Hsla, SharedString, Window, div, px};
-use gpui_component::chart::PieChart;
-use gpui_component::scroll::ScrollableElement;
+use gpui_component::chart::{BarChart, PieChart};
 use gpui_component::{h_flex, v_flex};
 
 use crate::theme::{self, color_from_str, rad, sp};
-
-mod element;
-use self::element::DailyBarChartElement;
 
 /// Trait abstracting over bar-like data so `daily_bar_chart` works with
 /// types like `DailyBar` (reports).
@@ -29,8 +25,8 @@ pub struct Slice {
     pub percentage: f64,
 }
 
-/// Render a bar chart for daily screen time with a fixed 0-24h Y-axis
-/// and hourly labels ("0h" … "24h").
+/// Render a bar chart for daily screen time (values clamped to 0-24h)
+/// filling its container width and height.
 pub struct DailyBarChart<T: HasBarData + Clone + 'static> {
     pub data: Vec<T>,
     pub accent: Hsla,
@@ -48,27 +44,18 @@ impl<T: HasBarData + Clone + 'static> RenderOnce for DailyBarChart<T> {
             .into_any_element();
         }
 
-        let chart = DailyBarChartElement {
-            data: self.data,
-            accent: self.accent,
-            muted: self.muted,
-            border: self.border,
-        };
-
-        let min_bar_width = 54.0;
-        let content_width = chart.data.len() as f64 * min_bar_width;
-
-        // Enable horizontal scrolling when content exceeds ~650px (e.g. 14d, 30d, etc.)
-        // to preserve 54px columns and prevent labels from squeezing into each other.
-        if content_width > 650.0 {
-            div()
-                .h(px(300.0))
-                .overflow_x_scrollbar()
-                .child(div().w(px(content_width as f32)).h_full().child(chart))
-                .into_any_element()
-        } else {
-            div().h(px(300.0)).child(chart).into_any_element()
-        }
+        let accent = self.accent;
+        div()
+            .h(px(300.0))
+            .w_full()
+            .child(
+                BarChart::new(self.data)
+                    .band(|d: &T| d.date().format("%m/%d").to_string())
+                    .value(|d: &T| (d.total_millis() / 3_600_000.0).clamp(0.0, 24.0))
+                    .fill(move |_: &T, _, _, _| accent)
+                    .value_axis(true),
+            )
+            .into_any_element()
     }
 }
 
