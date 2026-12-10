@@ -14,172 +14,129 @@ use crate::theme::{self, sp};
 
 use crate::dashboard::domain::DayTimeline;
 
-/// A positioned coloured segment within the 24‑hour timeline bar.
-pub struct TimelineBarSegment {
-    left: f32,
-    width: f32,
-    color: Hsla,
-    track_height: Pixels,
+fn timeline_is_empty(timeline: &DayTimeline) -> bool {
+    timeline.buckets.iter().all(|b| b.fragments.is_empty())
 }
 
-impl RenderOnce for TimelineBarSegment {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        div()
-            .absolute()
-            .top(px(0.0))
-            .h(self.track_height)
-            .left(DefiniteLength::Fraction(self.left))
-            .w(DefiniteLength::Fraction(self.width))
-            .bg(self.color)
-            .into_any_element()
+/// One timeline track painted as a single element. Segments and hour
+/// dividers are quads painted from the precomputed buckets, so a repaint
+/// allocates no per-segment divs (style/layout nodes); Reports stacks
+/// up to 90 of these rows in one page. Gap/idle regions are not painted:
+/// they were border-colored divs over the border-colored track, i.e.
+/// invisible no-ops, so skipping them is visually identical.
+struct TimelineTrackElement {
+    timeline: Arc<DayTimeline>,
+    muted: Hsla,
+}
+
+fn track_quad(bounds: Bounds<Pixels>, color: Hsla) -> PaintQuad {
+    PaintQuad {
+        bounds,
+        corner_radii: Corners::default(),
+        background: color.into(),
+        border_widths: Edges::default(),
+        border_color: color,
+        border_style: BorderStyle::default(),
     }
 }
 
-fn timeline_is_empty(timeline: &DayTimeline) -> bool {
-    timeline.buckets.iter().all(|b| b.fragments.is_empty())
+impl Element for TimelineTrackElement {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let style = Style {
+            size: Size::full(),
+            ..Style::default()
+        };
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut (),
+        _window: &mut Window,
+        _cx: &mut App,
+    ) {
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut (),
+        _prepaint: &mut (),
+        window: &mut Window,
+        _cx: &mut App,
+    ) {
+        let width = bounds.size.width;
+        let height = bounds.size.height;
+        // Each fragment is positioned at its absolute start offset within
+        // the hour — no cumulative stacking, so idle gaps between
+        // intervals in the same hour stay visible (the border-colored
+        // track shows through where no fragment paints).
+        for (hour, bucket) in self.timeline.buckets.iter().enumerate() {
+            for frag in &bucket.fragments {
+                if frag.is_gap {
+                    continue;
+                }
+                let left = (hour as f32 + frag.start_offset as f32 / 3_600_000.0) / 24.0;
+                let w = (frag.millis as f32 / 3_600_000.0) / 24.0;
+                let color = Hsla {
+                    a: 0.75,
+                    ..frag.color
+                };
+                window.paint_quad(track_quad(
+                    Bounds {
+                        origin: point(bounds.left() + width * left, bounds.top()),
+                        size: size(width * w, height),
+                    },
+                    color,
+                ));
+            }
+        }
+        let divider = Hsla {
+            a: 0.45,
+            ..self.muted
+        };
+        for hour in 1..24 {
+            window.paint_quad(track_quad(
+                Bounds {
+                    origin: point(bounds.left() + width * (hour as f32 / 24.0), bounds.top()),
+                    size: size(px(1.0), height),
+                },
+                divider,
+            ));
+        }
+    }
 }
 
 /// The segment track (no hour markers). An empty day renders the bare
 /// track so stacked rows keep a visible row per day.
 fn render_timeline_track(
-    window: &mut Window,
     cx: &mut App,
-    timeline: &DayTimeline,
+    timeline: &Arc<DayTimeline>,
     track_height: Pixels,
 ) -> AnyElement {
     let border = theme::border(cx);
-    let muted = theme::text_muted(cx);
-    // Buckets are precomputed on the timeline at build time; rendering
-    // re-runs per notify and must not recompute them.
-    let buckets = &timeline.buckets;
-
-    // Each fragment (focus or gap) is positioned at its absolute start offset
-    // within the hour — no cumulative stacking, so idle gaps between intervals
-    // in the same hour are preserved visually.
-    let fragments: Vec<AnyElement> = buckets
-        .iter()
-        .enumerate()
-        .flat_map(|(hour, bucket)| {
-            let total = 3_600_000i64;
-            let hour_fraction = 1.0 / 24.0;
-            let mut els: Vec<AnyElement> = Vec::new();
-
-            if bucket.fragments.is_empty() {
-                els.push(
-                    RenderOnce::render(
-                        TimelineBarSegment {
-                            left: hour as f32 / 24.0,
-                            width: hour_fraction,
-                            color: border,
-                            track_height,
-                        },
-                        window,
-                        cx,
-                    )
-                    .into_any_element(),
-                );
-                return els;
-            }
-
-            // Idle gap before the first fragment if it doesn't start at
-            // the hour boundary (e.g. tracking began at 05:36, not 05:00).
-            if bucket.fragments[0].start_offset > 0 {
-                let idle_ratio = bucket.fragments[0].start_offset as f32 / total as f32;
-                els.push(
-                    RenderOnce::render(
-                        TimelineBarSegment {
-                            left: hour as f32 / 24.0,
-                            width: idle_ratio * hour_fraction,
-                            color: border,
-                            track_height,
-                        },
-                        window,
-                        cx,
-                    )
-                    .into_any_element(),
-                );
-            }
-
-            for frag in &bucket.fragments {
-                let seg_ratio = frag.millis as f32 / total as f32;
-                let left = (hour as f32 + frag.start_offset as f32 / total as f32) / 24.0;
-                let width = seg_ratio * hour_fraction;
-
-                if frag.is_gap {
-                    els.push(
-                        RenderOnce::render(
-                            TimelineBarSegment {
-                                left,
-                                width,
-                                color: border,
-                                track_height,
-                            },
-                            window,
-                            cx,
-                        )
-                        .into_any_element(),
-                    );
-                } else {
-                    let color = theme::color_from_str(&frag.app_class);
-                    // Slightly transparent so the 1 px divider lines show through.
-                    let segment_bg = Hsla { a: 0.75, ..color };
-                    els.push(
-                        RenderOnce::render(
-                            TimelineBarSegment {
-                                left,
-                                width,
-                                color: segment_bg,
-                                track_height,
-                            },
-                            window,
-                            cx,
-                        )
-                        .into_any_element(),
-                    );
-                }
-            }
-
-            let last = bucket.fragments.last().unwrap();
-            let last_end_offset = last.start_offset + last.millis;
-            if last_end_offset < total {
-                let left = (hour as f32 + last_end_offset as f32 / total as f32) / 24.0;
-                let width = (total - last_end_offset) as f32 / total as f32 * hour_fraction;
-                els.push(
-                    RenderOnce::render(
-                        TimelineBarSegment {
-                            left,
-                            width,
-                            color: border,
-                            track_height,
-                        },
-                        window,
-                        cx,
-                    )
-                    .into_any_element(),
-                );
-            }
-
-            els
-        })
-        .collect();
-
-    let divider_opacity = 0.45;
-    let dividers: Vec<AnyElement> = (1..24)
-        .map(|hour| {
-            div()
-                .absolute()
-                .top(px(0.0))
-                .h(track_height)
-                .left(DefiniteLength::Fraction(hour as f32 / 24.0))
-                .w(px(1.0))
-                .bg(Hsla {
-                    a: divider_opacity,
-                    ..muted
-                })
-                .into_any_element()
-        })
-        .collect();
-
     div()
         .relative()
         .w_full()
@@ -187,10 +144,19 @@ fn render_timeline_track(
         .bg(border)
         .rounded(px(4.0))
         .overflow_hidden()
-        .children(fragments)
-        .children(dividers)
+        .child(TimelineTrackElement {
+            timeline: timeline.clone(),
+            muted: theme::text_muted(cx),
+        })
         .into_any_element()
 }
+
+/// Hour labels for markers 01:00–23:00 (consts: no per-render formatting).
+const HOUR_LABELS: [&str; 23] = [
+    "01:00", "02:00", "03:00", "04:00", "05:00", "06:00", "07:00", "08:00", "09:00", "10:00",
+    "11:00", "12:00", "13:00", "14:00", "15:00", "16:00", "17:00", "18:00", "19:00", "20:00",
+    "21:00", "22:00", "23:00",
+];
 
 /// 24‑hour horizontal timeline bar with per‑app segments and hour markers.
 pub struct DayTimelineChart {
@@ -198,7 +164,7 @@ pub struct DayTimelineChart {
 }
 
 impl RenderOnce for DayTimelineChart {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         if timeline_is_empty(&self.timeline) {
             return div()
                 .py(sp::LG)
@@ -234,7 +200,7 @@ impl RenderOnce for DayTimelineChart {
                         div()
                             .text_size(px(9.0))
                             .text_color(Hsla { a: 0.75, ..muted })
-                            .child(format!("{:02}:00", hour)),
+                            .child(HOUR_LABELS[hour - 1]),
                     )
                     .into_any_element()
             })
@@ -242,12 +208,7 @@ impl RenderOnce for DayTimelineChart {
 
         v_flex()
             .gap_1()
-            .child(render_timeline_track(
-                window,
-                cx,
-                &self.timeline,
-                track_height,
-            ))
+            .child(render_timeline_track(cx, &self.timeline, track_height))
             .child(div().relative().w_full().h(px(40.0)).children(hour_markers))
             .into_any_element()
     }
@@ -259,7 +220,7 @@ pub struct DayTimelineRow {
 }
 
 impl RenderOnce for DayTimelineRow {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         gpui_component::h_flex()
             .gap_3()
             .items_center()
@@ -272,7 +233,6 @@ impl RenderOnce for DayTimelineRow {
                     .child(self.timeline.date.format("%Y-%m-%d").to_string()),
             )
             .child(div().flex_1().min_w_0().child(render_timeline_track(
-                window,
                 cx,
                 &self.timeline,
                 px(20.0),

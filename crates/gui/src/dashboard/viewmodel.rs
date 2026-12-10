@@ -176,7 +176,7 @@ fn build_app_slices(
                 percentage: (s.total_millis as f64 / total) * 100.0,
                 app_class,
                 display_name,
-                color: String::new(),
+                color_hsla: None,
             }
         })
         .collect();
@@ -216,7 +216,7 @@ fn build_category_slices(
                 percentage: (s.total_millis as f64 / total) * 100.0,
                 app_class: cat_name.to_owned(),
                 display_name: cat_name.to_owned(),
-                color,
+                color_hsla: crate::theme::parse_hex(&color),
             }
         })
         .collect();

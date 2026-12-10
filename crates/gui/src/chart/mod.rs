@@ -25,7 +25,9 @@ pub trait HasBarData {
 pub struct Slice {
     pub app_class: String,
     pub display_name: String,
-    pub color: String,
+    /// Explicit hex color parsed once at build time; `None` when the
+    /// slice carries none (render falls back to the theme palette).
+    pub color_hsla: Option<Hsla>,
     pub percentage: f64,
 }
 
@@ -160,19 +162,14 @@ impl PieChartPanel {
         }
     }
 
-    /// Resolve one slice color: explicit hex when the slice carries one,
-    /// otherwise the kit chart palette by slice index.
+    /// Resolve one slice color: the hex parsed once at build time when
+    /// the slice carries a valid one, otherwise the kit chart palette
+    /// by slice index. No string parsing happens here.
     fn slice_colors(cx: &App, slices: &[Arc<Slice>]) -> Vec<Hsla> {
         slices
             .iter()
             .enumerate()
-            .map(|(i, s)| {
-                if s.color.is_empty() {
-                    theme::chart_color(cx, i)
-                } else {
-                    theme::parse_hex(&s.color).unwrap_or_else(|| theme::chart_color(cx, i))
-                }
-            })
+            .map(|(i, s)| s.color_hsla.unwrap_or_else(|| theme::chart_color(cx, i)))
             .collect()
     }
 }

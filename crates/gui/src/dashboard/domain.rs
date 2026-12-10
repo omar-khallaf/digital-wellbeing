@@ -1,9 +1,12 @@
-//! Dashboard domain types — pure data structures, no gpui dependency.
-//! `Bar` and `Slice` live in `crate::chart` (shared with Reports).
+//! Dashboard domain types — pure data structures. One deliberate gpui
+//! touch: segment/slice colors are precomputed `Hsla` values so rendering
+//! never parses strings. `Bar` and `Slice` live in `crate::chart`
+//! (shared with Reports).
 
 use std::sync::Arc;
 
 use chrono::{DateTime, NaiveDate, Utc};
+use gpui::Hsla;
 use wellbeing_core::{DateRange, EventType};
 
 use crate::chart::Slice;
@@ -68,9 +71,10 @@ pub struct DayTimeline {
 
 /// Pure-data ViewModel for the Dashboard screen.
 ///
-/// No gpui types, `Send + 'static`.  Acts like a Compose ViewModel with
-/// `StateFlow` — raw data persists in `self.data` and derived fields
-/// are recomputed in-place via `recompute_derived()` / `recompute_blocked()`.
+/// No gpui types beyond precomputed `Hsla` colors (see module doc);
+/// `Send + 'static`. Acts like a Compose ViewModel with `StateFlow` —
+/// raw data persists in `self.data` and derived fields are recomputed
+/// in-place via `recompute_derived()` / `recompute_blocked()`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DashboardViewModel {
     /// Raw data bundle (like `MutableStateFlow<DashboardData?>` in Kotlin).
@@ -121,6 +125,9 @@ pub struct Kpis {
 pub struct TimelineFragment {
     pub app_class: String,
     pub display_name: String,
+    /// Segment color resolved once at build time (`color_from_str`);
+    /// gap fragments are not painted (track background shows through).
+    pub color: Hsla,
     pub millis: i64,
     pub is_gap: bool,
     /// Millis from the hour boundary to this fragment's start

@@ -292,6 +292,8 @@ pub fn compute_hourly_buckets(timeline: &DayTimeline, now: DateTime<Utc>) -> Vec
             buckets[h].fragments.push(TimelineFragment {
                 app_class: block.app_class.clone(),
                 display_name: block.display_name.clone(),
+                // Resolved once at build; rendering paints it directly.
+                color: crate::theme::color_from_str(&block.app_class),
                 millis,
                 is_gap: block.is_gap,
                 start_offset,

@@ -154,8 +154,32 @@ pub fn color_from_str(seed: &str) -> Hsla {
     hsla(hue, saturation, lightness, 1.0)
 }
 
-/// Parse `#rrggbb` into `Hsla`. Returns `None` on malformed input.
+thread_local! {
+    /// Memoized `parse_hex` results. Deliberate exception to the
+    /// no-hidden-singletons rule, owned here: the function is pure, the
+    /// cache is output-transparent and thread-confined, and inputs are
+    /// the fixed category palette (a handful of hex strings). Growth is
+    /// additionally capped in `parse_hex` (stops caching past 128 keys).
+    static PARSE_HEX_CACHE: std::cell::RefCell<std::collections::HashMap<String, Option<Hsla>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Parse `#rrggbb` into `Hsla` (memoized). Returns `None` on malformed input.
 pub fn parse_hex(hex: &str) -> Option<Hsla> {
+    PARSE_HEX_CACHE.with(|cache| {
+        if let Some(cached) = cache.borrow().get(hex) {
+            return *cached;
+        }
+        let parsed = parse_hex_uncached(hex);
+        let mut cache = cache.borrow_mut();
+        if cache.len() < 128 {
+            cache.insert(hex.to_string(), parsed);
+        }
+        parsed
+    })
+}
+
+fn parse_hex_uncached(hex: &str) -> Option<Hsla> {
     let hex = hex.trim_start_matches('#');
     if hex.len() != 6 {
         return None;
