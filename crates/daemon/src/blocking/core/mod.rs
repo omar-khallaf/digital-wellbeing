@@ -1224,17 +1224,28 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
     }
 
     /// Split tick uids into fresh-tracked entries (evaluate without a
-    /// probe; a stale entry with no bridge keeps the fail-open
-    /// evaluate path) and uids needing a probe. A fresh bridge ping
-    /// short-circuits before probing: tracked entries join the fresh
-    /// targets, untracked uids are skipped entirely (the bridge is
-    /// alive and currently unfocused — nothing to seed or unregister).
+    /// probe), uids needing a probe, and forget targets. A fresh
+    /// bridge ping short-circuits before probing: tracked entries
+    /// join the fresh targets, untracked uids are skipped entirely
+    /// (the bridge is alive and currently unfocused — nothing to seed
+    /// or unregister). A stale tracked entry with no registered
+    /// bridge (no probe possible) becomes a forget target instead of
+    /// fail-open evaluation: with no live bridge left to confirm
+    /// focus, trusting the stale entry would accrue indefinitely for
+    /// a bridge that is gone, so the tick forgets it with unfocus
+    /// semantics. Registered-but-probe-failed uids keep the separate
+    /// unregister-and-forget path.
     async fn snapshot_domain_ticks(
         &self,
         now_millis: i64,
-    ) -> (Vec<(Uid, DomainPattern)>, Vec<DomainTickProbe>) {
+    ) -> (
+        Vec<(Uid, DomainPattern)>,
+        Vec<DomainTickProbe>,
+        Vec<(Uid, CurrentDomain)>,
+    ) {
         let mut fresh_targets = Vec::new();
         let mut probes = Vec::new();
+        let mut forget_targets = Vec::new();
         for uid in self.domain_tick_uids().await {
             let tracked = self.current_domains.get(&uid).cloned();
             match tracked {
@@ -1253,7 +1264,7 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
                             Some(probe) => probes.push(probe),
                             None => {
                                 if let Some(tracked) = tracked {
-                                    fresh_targets.push((uid, tracked.domain));
+                                    forget_targets.push((uid, tracked));
                                 }
                             }
                         }
@@ -1261,7 +1272,7 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
                 }
             }
         }
-        (fresh_targets, probes)
+        (fresh_targets, probes, forget_targets)
     }
 
     /// Minute-tick domain pass: batch-flush open elapsed for all
@@ -1279,7 +1290,8 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
         now: chrono::DateTime<chrono::Utc>,
     ) -> anyhow::Result<()> {
         self.flush_all_current_domains(now).await?;
-        let (fresh_targets, probes) = self.snapshot_domain_ticks(now.timestamp_millis()).await;
+        let (fresh_targets, probes, forget_targets) =
+            self.snapshot_domain_ticks(now.timestamp_millis()).await;
         let outcomes = probe_domain_ticks(probes).await;
         for (probe, outcome) in outcomes {
             let snapshot = DomainTickSnapshot {
@@ -1287,6 +1299,18 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
                 instance_id: Some(probe.instance_id),
             };
             self.apply_domain_tick_outcome(probe.uid, snapshot, Some(outcome), now)
+                .await?;
+        }
+        // Stale tracked entry with no bridge to probe: feed the
+        // unfocused outcome through the same decision path as a probe
+        // answer, so `domain_tick_decision` stays the single source
+        // mapping stale-tracked outcomes to ForgetUnfocused.
+        for (uid, tracked) in forget_targets {
+            let snapshot = DomainTickSnapshot {
+                tracked: Some(tracked),
+                instance_id: None,
+            };
+            self.apply_domain_tick_outcome(uid, snapshot, Some(ProbeOutcome::Unfocused), now)
                 .await?;
         }
         for (uid, domain) in &fresh_targets {

@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use tokio::sync::{RwLock, mpsc};
+use tokio_util::sync::CancellationToken;
 use wellbeing_core::{PluginInstanceId, Uid};
 
 use futures::StreamExt;
@@ -79,6 +80,11 @@ struct BridgeClient {
     /// the system clock in production; a stamp ahead of the enforcer
     /// clock yields a negative age and is not trusted as fresh.
     last_ping_millis: i64,
+    /// Termination token for this instance's forwarding task,
+    /// created at registration and fired when this entry is removed
+    /// from the registry (unregister or replacement). Per-entry, so
+    /// cancelling a replaced instance never touches its successor.
+    cancel_forwarding: CancellationToken,
 }
 
 /// Registry tracking domain-bridge clients, mirroring `PluginRegistry`.
@@ -102,17 +108,26 @@ impl BridgeRegistry {
         proxy: BridgeManagerProxy<'static>,
     ) {
         if let Some(old_id) = self.by_uid.insert(uid, instance_id.clone()) {
-            self.clients.remove(&old_id);
+            if let Some(replaced) = self.clients.remove(&old_id) {
+                // Terminate the replaced instance's forwarding: its
+                // loop exits silently (no synthesis), so events from
+                // the stale bridge cannot re-seed tracking that the
+                // BridgeRegistered handler just cleared.
+                replaced.cancel_forwarding.cancel();
+            }
             tracing::warn!(?uid, "replaced bridge instance");
         }
-        self.clients.insert(
+        if let Some(replaced) = self.clients.insert(
             instance_id.clone(),
             BridgeClient {
                 uid,
                 proxy,
                 last_ping_millis: chrono::Utc::now().timestamp_millis(),
+                cancel_forwarding: CancellationToken::new(),
             },
-        );
+        ) {
+            replaced.cancel_forwarding.cancel();
+        }
         tracing::info!(?instance_id, ?uid, "bridge registered");
     }
 
@@ -150,6 +165,12 @@ impl BridgeRegistry {
     /// mapping of a newer bridge for the same uid.
     pub fn unregister(&mut self, instance_id: &PluginInstanceId) -> Option<Uid> {
         let client = self.clients.remove(instance_id)?;
+        // Terminate this instance's forwarding silently (see
+        // `forward_domain_events` exits): the caller that unregisters
+        // via the tick already stopped accrual, and a stream-end
+        // cleanup reaching here finds the loop already gone — either
+        // way no post-unregister event may reach the enforcer.
+        client.cancel_forwarding.cancel();
         if self.by_uid.get(&client.uid) == Some(instance_id) {
             self.by_uid.remove(&client.uid);
         }
@@ -198,6 +219,7 @@ impl BridgeRegistry {
     ) -> Option<tokio::sync::mpsc::Receiver<PlatformEvent>> {
         let client = self.clients.get(instance_id)?;
         let proxy = client.proxy.clone();
+        let cancel_forwarding = client.cancel_forwarding.clone();
         let uid = client.uid;
         let watched_name = instance_id.as_str().to_owned();
         let instance_id = instance_id.clone();
@@ -221,6 +243,7 @@ impl BridgeRegistry {
                 watched_name,
                 registry_handle,
                 instance_id,
+                cancel_forwarding,
             )
             .await;
         });
@@ -253,16 +276,26 @@ async fn bridge_still_current(
 }
 
 /// Forward one bridge's `DomainEvent` stream into the platform channel.
-/// A subscribe failure synthesizes `DomainUnfocus` exactly like
-/// stream-end, so a bridge that cannot be subscribed still flushes any
-/// tracked domain instead of accruing through a dead subscription.
-/// The bridge unique name's owner disappearing ends the loop the same
-/// way — fenced: if a newer instance replaced this one for the uid,
-/// the loop ends WITHOUT synthesis so the new bridge's tracked domain
-/// survives. Exactly one synthesis per forwarding run: subscribe
-/// failure returns early, every other exit falls through to the single
-/// post-loop send; tx then drops, ending the caller's forwarder (which
-/// runs the guarded unregister cleanup exactly once).
+/// Exits (exactly-once synthesis is preserved — only the two `break`
+/// paths fall through to the single post-loop send, and both synthesis
+/// sends are token-checked: skipped when `cancel_forwarding` has fired,
+/// so an instance unregistered in the race window never synthesizes):
+/// - subscribe failure: send `DomainUnfocus` (unless cancelled above),
+///   return — a bridge that cannot be subscribed still flushes any
+///   tracked domain instead of accruing through a dead subscription;
+/// - `cancel_forwarding` fired (registry unregister or replacement):
+///   return WITHOUT sending — the unregistering side already stopped
+///   accrual (tick arm) or stale-cleared tracking (re-registration),
+///   so a synthesis would flush the successor, and later stream items
+///   must not re-seed tracking for an unregistered bridge;
+/// - owner gone, instance replaced: return WITHOUT sending
+///   (replacement fence; the new bridge's tracked domain survives);
+/// - domain stream end: break → post-loop `DomainUnfocus` synthesis
+///   (token-checked, skipped if cancelled in the race window);
+/// - owner gone, instance still current: break → post-loop synthesis
+///   (token-checked, same guard).
+///   tx then drops, ending the caller's forwarder (which runs the
+///   guarded unregister cleanup exactly once).
 #[allow(
     clippy::too_many_arguments,
     reason = "forwarding context is threaded explicitly; a config struct would hide the wiring"
@@ -275,12 +308,15 @@ async fn forward_domain_events(
     watched_name: String,
     registry: Arc<RwLock<BridgeRegistry>>,
     instance_id: PluginInstanceId,
+    cancel_forwarding: CancellationToken,
 ) {
     let mut stream = match stream_result {
         Ok(s) => s,
         Err(e) => {
             tracing::error!(?uid, "failed to subscribe DomainEvent signal: {e}");
-            tx.send(PlatformEvent::DomainUnfocus { uid }).await.ok();
+            if !cancel_forwarding.is_cancelled() {
+                tx.send(PlatformEvent::DomainUnfocus { uid }).await.ok();
+            }
             return;
         }
     };
@@ -293,6 +329,8 @@ async fn forward_domain_events(
     };
     loop {
         tokio::select! {
+            biased;
+            _ = cancel_forwarding.cancelled() => return,
             maybe_signal = stream.next() => {
                 match maybe_signal {
                     Some(signal) => match signal.args() {
@@ -328,7 +366,9 @@ async fn forward_domain_events(
             }
         }
     }
-    tx.send(PlatformEvent::DomainUnfocus { uid }).await.ok();
+    if !cancel_forwarding.is_cancelled() {
+        tx.send(PlatformEvent::DomainUnfocus { uid }).await.ok();
+    }
 }
 
 /// The main D-Bus interface object, registered on the bus as
@@ -428,6 +468,7 @@ mod tests {
                 uid,
                 proxy: proxy.clone(),
                 last_ping_millis: 0,
+                cancel_forwarding: CancellationToken::new(),
             },
         );
         registry.by_uid.insert(uid, newer.clone());
@@ -442,9 +483,58 @@ mod tests {
                 uid,
                 proxy,
                 last_ping_millis: 0,
+                cancel_forwarding: CancellationToken::new(),
             },
         );
         assert_eq!(registry.unregister(&newer), Some(uid));
+        assert!(!registry.contains_uid(&uid));
+    }
+
+    // Given a registered bridge, When a newer instance replaces it
+    // for the same uid, Then the replaced instance's forwarding token
+    // is cancelled and the successor's is not; unregistering the
+    // successor cancels its token.
+    #[tokio::test]
+    async fn replace_and_unregister_cancel_only_the_removed_instances_token() {
+        use crate::blocking::test_support::{bridge_proxy_at, spawn_private_bus};
+
+        let Some(bus) = spawn_private_bus() else {
+            eprintln!(
+                "skipping replace_and_unregister_cancel_only_the_removed_instances_token: dbus-daemon not available"
+            );
+            return;
+        };
+        let Some(proxy) = bridge_proxy_at(bus.address()).await else {
+            eprintln!(
+                "skipping replace_and_unregister_cancel_only_the_removed_instances_token: cannot build bridge proxy"
+            );
+            return;
+        };
+        let uid = Uid(1000);
+        let older = PluginInstanceId::new(":1.42");
+        let newer = PluginInstanceId::new(":1.43");
+        let mut registry = BridgeRegistry::new();
+        registry.register(older.clone(), uid, proxy.clone());
+        let older_token = registry.clients[&older].cancel_forwarding.clone();
+        assert!(!older_token.is_cancelled());
+
+        registry.register(newer.clone(), uid, proxy);
+        let newer_token = registry.clients[&newer].cancel_forwarding.clone();
+        assert!(
+            older_token.is_cancelled(),
+            "replaced instance forwarding must be terminated"
+        );
+        assert!(
+            !newer_token.is_cancelled(),
+            "successor forwarding must survive replacement of its predecessor"
+        );
+        assert_eq!(registry.instance_for_uid(uid), Some(newer.clone()));
+
+        assert_eq!(registry.unregister(&newer), Some(uid));
+        assert!(
+            newer_token.is_cancelled(),
+            "unregistered instance forwarding must be terminated"
+        );
         assert!(!registry.contains_uid(&uid));
     }
 
@@ -475,6 +565,7 @@ mod tests {
                 uid: Uid(1000),
                 proxy,
                 last_ping_millis: 0,
+                cancel_forwarding: CancellationToken::new(),
             },
         );
         registry.by_uid.insert(Uid(1000), instance);
@@ -508,6 +599,7 @@ mod tests {
             ":1.42".to_owned(),
             Arc::new(RwLock::new(BridgeRegistry::new())),
             PluginInstanceId::new(":1.42"),
+            CancellationToken::new(),
         )
         .await;
         assert!(matches!(

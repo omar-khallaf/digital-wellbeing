@@ -1257,6 +1257,75 @@ mod tests {
         assert_eq!(closed_domain_millis(&pool, "example.com").await, 360_000);
     }
 
+    /// Given a stale tracked domain and no registered bridge to probe
+    /// (empty registry), when the Flush tick fires, then the tracked
+    /// domain is forgotten with unfocus semantics (elapsed flushed,
+    /// blocked entry cleared, `DomainBlocked(false)` emitted) instead
+    /// of fail-open evaluation that keeps accruing forever.
+    #[tokio::test]
+    async fn tick_stale_tracked_without_bridge_forgets_domain() {
+        use crate::blocking::test_support::setup;
+        let (_tmp, pool, mut actor, mut rx, blocked_domains) = setup().await;
+        create_domain_policy(&actor, "example.com", Effect::Block, 100, 0).await;
+        actor.handle_event(focus("example.com")).await;
+        assert!(
+            blocked_domains
+                .read()
+                .await
+                .get(&Uid(1000))
+                .is_some_and(|per_user| {
+                    per_user.contains_key(&DomainPattern::new("example.com").unwrap())
+                }),
+            "blocked entry present before tick"
+        );
+        domain_signals(&mut rx);
+        assert!(
+            actor
+                .bridge_registry
+                .read()
+                .await
+                .registered_uids()
+                .is_empty(),
+            "no bridge registered for the uid"
+        );
+
+        actor.clock.advance(Duration::minutes(6));
+        actor
+            .handle_internal_event(InternalEvent::Flush(None), "test tick")
+            .await;
+
+        assert!(
+            actor.current_domains.is_empty(),
+            "stale tracked domain with no bridge must be forgotten, not kept accruing"
+        );
+        assert_eq!(closed_domain_millis(&pool, "example.com").await, 360_000);
+        assert!(
+            blocked_domains
+                .read()
+                .await
+                .get(&Uid(1000))
+                .is_none_or(|per_user| per_user.is_empty()),
+            "blocked entry cleared per ForgetUnfocused"
+        );
+        assert_eq!(
+            domain_signals(&mut rx),
+            vec![(
+                Uid(1000),
+                DomainPattern::new("example.com").unwrap(),
+                false,
+                BlockReason::DomainBlock,
+            )]
+        );
+
+        // And no further accrual happens after forgetting.
+        actor.clock.advance(Duration::minutes(5));
+        actor
+            .handle_internal_event(InternalEvent::Flush(None), "test tick")
+            .await;
+        assert_eq!(closed_domain_millis(&pool, "example.com").await, 360_000);
+        assert!(actor.current_domains.is_empty());
+    }
+
     #[tokio::test]
     async fn tick_seeds_domain_for_registered_bridge_without_tracked_entry() {
         use crate::blocking::test_support::setup_with_bridge_registry;
@@ -1293,6 +1362,18 @@ mod tests {
         assert_eq!(tracked.start_millis, now.timestamp_millis());
         assert_eq!(tracked.confirmed_millis, now.timestamp_millis());
         assert!(bridge_registry.read().await.contains_uid(&Uid(1000)));
+    }
+
+    /// Fake bridge object server whose probe always errors: the
+    /// bridge process is alive (it can still emit signals) but every
+    /// `GetCurrentDomain` call fails.
+    struct ErroringFakeBridge;
+
+    #[zbus::interface(name = "org.wellbeing.v1.Bridge")]
+    impl ErroringFakeBridge {
+        async fn get_current_domain(&self) -> Result<zvariant::OwnedValue, zbus::fdo::Error> {
+            Err(zbus::fdo::Error::Failed("probe unavailable".into()))
+        }
     }
 
     /// Fake bridge object server: answers `GetCurrentDomain` with a
@@ -1527,6 +1608,91 @@ mod tests {
 
         assert!(!bridge_registry.read().await.contains_uid(&uid));
         assert!(!actor.current_domains.contains_key(&uid));
+        assert_eq!(
+            closed_domain_millis_for(&pool, uid, "example.com").await,
+            360_000
+        );
+    }
+
+    /// Given a live fake bridge whose probe errors, when the tick
+    /// probe-unregisters its instance, then its forwarding is
+    /// terminated silently: a `DomainFocus` emitted afterwards by the
+    /// still-alive bridge connection must not re-seed tracking.
+    #[tokio::test]
+    async fn tick_probe_unregister_terminates_bridge_forwarding_live() {
+        use crate::blocking::test_support::{setup_with_bridge_registry, spawn_private_bus};
+        let Some(bus) = spawn_private_bus() else {
+            eprintln!(
+                "skipping tick_probe_unregister_terminates_bridge_forwarding_live: dbus-daemon not available"
+            );
+            return;
+        };
+        let bridge_registry = Arc::new(RwLock::new(crate::dbus::BridgeRegistry::new()));
+        let (_tmp, pool, mut actor, _rx, blocked_domains) =
+            setup_with_bridge_registry(bridge_registry.clone()).await;
+        let server = connect_at(bus.address()).await;
+        server
+            .object_server()
+            .at(BRIDGE_OBJECT_PATH, ErroringFakeBridge)
+            .await
+            .expect("serve erroring fake bridge");
+        server
+            .request_name(BRIDGE_INTERFACE)
+            .await
+            .expect("own bridge name");
+        let (_daemon_conn, mut events) =
+            serve_daemon_interface(bus.address(), &actor, &pool, blocked_domains).await;
+        register_fake_bridge(&server).await;
+        let uid = live_test_uid();
+        assert!(bridge_registry.read().await.contains_uid(&uid));
+        emit_and_pump_domain_focus(&server, &mut events, &mut actor, "example.com").await;
+        assert!(actor.current_domains.contains_key(&uid));
+
+        // When the tracked entry goes stale and the tick probe fails,
+        // then the instance is unregistered and accrual stops.
+        actor.clock.advance(Duration::minutes(6));
+        actor
+            .handle_internal_event(InternalEvent::Flush(None), "test tick")
+            .await;
+        assert!(!bridge_registry.read().await.contains_uid(&uid));
+        assert!(!actor.current_domains.contains_key(&uid));
+        assert_eq!(
+            closed_domain_millis_for(&pool, uid, "example.com").await,
+            360_000
+        );
+
+        // Forwarding terminates silently (no synthesized unfocus):
+        // nothing arrives, and the wait lets the loop observe the
+        // cancellation before the next emit.
+        match tokio::time::timeout(std::time::Duration::from_millis(500), events.recv()).await {
+            Ok(Some(_)) => panic!("unexpected event after probe-unregister"),
+            Ok(None) => panic!("events channel closed after probe-unregister"),
+            Err(_) => {}
+        }
+
+        // When the still-alive bridge emits focus again, then nothing
+        // is forwarded and tracking is not re-seeded.
+        server
+            .emit_signal(
+                None::<&str>,
+                BRIDGE_OBJECT_PATH,
+                BRIDGE_INTERFACE,
+                DOMAIN_EVENT_SIGNAL,
+                &(0u32, "example.com".to_string(), 7u32),
+            )
+            .await
+            .expect("emit DomainEvent after unregister");
+        for _ in 0..5 {
+            match tokio::time::timeout(std::time::Duration::from_millis(200), events.recv()).await {
+                Ok(Some(event)) => actor.handle_event(event).await,
+                _ => break,
+            }
+        }
+        assert!(
+            !actor.current_domains.contains_key(&uid),
+            "post-unregister DomainFocus must not re-seed tracking"
+        );
+        assert!(!bridge_registry.read().await.contains_uid(&uid));
         assert_eq!(
             closed_domain_millis_for(&pool, uid, "example.com").await,
             360_000
