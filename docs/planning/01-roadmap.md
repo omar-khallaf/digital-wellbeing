@@ -292,10 +292,14 @@ and let the daemon subscribe.
       a resync after the `RegisterBridge` reply. - On bridge crash: daemon
       cleans up any pending domain state for that uid. When the bridge
       reappears, full re-registration restores tracking.
-- [ ] **Native messaging manifest:** JSON deployed to the browser's native
-      messaging hosts directory (e.g. `~/.mozilla/native-messaging-hosts/` or
-      `/etc/opt/chrome/native-messaging-hosts/`). Maps `com.wellbeing.bridge` to
-      the bridge binary path.
+- [x] **Native messaging manifest:** per-user JSON installed by
+      `deploy/native-messaging/install.sh` (no sudo) into
+      `~/.config/google-chrome/NativeMessagingHosts/`,
+      `~/.config/chromium/NativeMessagingHosts/`, and/or
+      `~/.mozilla/native-messaging-hosts/` (per-user paths supersede the
+      former `/etc/opt/chrome/...` example). Maps `com.wellbeing.bridge` to
+      the absolute bridge binary path; the Firefox `allowed_extensions` id
+      matches `extension/firefox/manifest.json`'s gecko id.
 - [x] **Lifecycle:** The browser auto-starts the bridge on first
       `runtime.connectNative`. The bridge exits when the browser closes the
       port (stdin EOF ⇒ exit 0). Single instance per user: one bridge per
@@ -307,7 +311,8 @@ and let the daemon subscribe.
 
 - [x] **Manifest V3 extension** (Chrome/Edge/Chromium): vanilla JS,
       `extension/chromium/` (service worker + content script, no build step).
-- [ ] **Firefox variant** (identical logic, `browser.*` namespace).
+- [x] **Firefox variant** (identical logic, `browser.*` namespace,
+      `extension/firefox/`).
 - [x] **Native messaging connection:**
       `chrome.runtime.connectNative("com.wellbeing.bridge")` — persistent
       port for bidirectional communication, exponential-backoff reconnect.

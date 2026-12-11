@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "Digital Wellbeing",
+  "version": "0.1.0",
+  "permissions": ["tabs", "nativeMessaging"],
+  "host_permissions": ["<all_urls>"],
+  "incognito": "spanning",
+  "browser_specific_settings": {
+    "gecko": { "id": "wellbeing-bridge@digital-wellbeing.khallaf.uk" }
+  },
+  "action": { "default_title": "Digital Wellbeing — domain tracking" },
+  "background": { "scripts": ["background.js"] },
+  "content_scripts": [
+    { "matches": ["http://*/*", "https://*/*"], "js": ["content.js"], "run_at": "document_idle" }
+  ]
+}

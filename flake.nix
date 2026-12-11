@@ -223,6 +223,34 @@
             };
           };
 
+          wellbeing-bridge = rustPlatform.buildRustPackage {
+            pname = "wellbeing-bridge";
+            version = "0.1.0";
+            src = ./.;
+            inherit cargoLock;
+            cargoBuildFlags = [
+              "-p"
+              "wellbeing-bridge"
+            ];
+            # No pkg-config/native inputs: the bridge dep tree
+            # (wellbeing-core, tokio, zbus/zvariant, serde) is pure Rust
+            # with no -sys crates, unlike the daemon's systemd/wayland
+            # buildInputs. The install helper takes the absolute store
+            # binary path explicitly via its required --bridge flag.
+            doCheck = false;
+            dontStrip = false;
+            postInstall = ''
+              mkdir -p $out/share/wellbeing/deploy
+              cp -r extension $out/share/wellbeing/extension
+              cp -r deploy/native-messaging $out/share/wellbeing/deploy/native-messaging
+            '';
+            meta = with pkgs.lib; {
+              description = "Digital Wellbeing native-messaging bridge";
+              license = licenses.mit;
+              platforms = platforms.linux;
+            };
+          };
+
           wellbeing-gui = rustPlatform.buildRustPackage {
             pname = "wellbeing-gui";
             version = "0.1.0";
