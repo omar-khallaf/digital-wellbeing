@@ -140,9 +140,11 @@ impl RenderOnce for ReportsView {
                             v_flex()
                                 .gap_2()
                                 .children(
+                                    // Storage is ascending; presentation is newest-first.
                                     self.vm
                                         .day_timelines
                                         .iter()
+                                        .rev()
                                         .map(|tl| {
                                             RenderOnce::render(
                                                 DayTimelineRow {
