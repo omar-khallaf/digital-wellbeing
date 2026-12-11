@@ -10,12 +10,12 @@ pub const DAEMON_OBJECT_PATH: &str = "/org/wellbeing/Controller";
 
 pub const DAEMON_BUS_NAME: &str = "org.wellbeing.v1.Controller";
 
-// ── Plugin (Manager) interface ───────────────────────────────────────────────
+// ── Plugin interface ───────────────────────────────────────────────
 
-/// Well-known D-Bus interface name for the compositor plugin's Manager API.
-pub const MANAGER_INTERFACE: &str = "org.wellbeing.v1.Manager";
+/// Well-known D-Bus interface name for the compositor plugin's Plugin API.
+pub const PLUGIN_INTERFACE: &str = "org.wellbeing.v1.Plugin";
 
-pub const MANAGER_OBJECT_PATH: &str = "/org/wellbeing/Manager";
+pub const PLUGIN_OBJECT_PATH: &str = "/org/wellbeing/Plugin";
 
 // ── Bridge interface ─────────────────────────────────────────────────────────
 
@@ -64,7 +64,7 @@ pub const GET_CURRENT_DOMAIN_METHOD: &str = "GetCurrentDomain";
 
 /// Asks the session agent for a uid to display a notification: title
 /// and body strings, no return payload (failure is a D-Bus error
-/// reply). Both the plugin (`Manager` interface) and the browser
+/// reply). Both the plugin (`Plugin` interface) and the browser
 /// bridge (`Bridge` interface) expose this same member name; the
 /// distinct interfaces disambiguate which agent receives the call.
 pub const NOTIFY_USER_METHOD: &str = "NotifyUser";
@@ -120,14 +120,14 @@ pub const GET_PRE_MIDNIGHT_SEED_METHOD: &str = "GetPreMidnightSeed";
 /// Returns the trailing open-focus seed for a single user (root only).
 pub const GET_PRE_MIDNIGHT_SEED_FOR_USER_METHOD: &str = "GetPreMidnightSeedForUser";
 
-// ── Signal names on the Manager interface ────────────────────────────────────
+// ── Signal names on the Plugin interface ────────────────────────────────────
 
 /// Name of the unified `event` signal.
 pub const EVENT_SIGNAL: &str = "Event";
 
 // ── Property names ───────────────────────────────────────────────────────────
 
-/// Read-only property on the Manager interface exposing current session state.
+/// Read-only property on the Plugin interface exposing current session state.
 pub const CURRENT_SESSION_PROPERTY: &str = "CurrentSession";
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -238,7 +238,7 @@ pub const DOMAIN_EVENT_STRUCT_FIELD_COUNT: usize = 3;
 /// D-Bus struct signature for BlockedAppEntry: (string, int64, uint8, uint64).
 /// `s` = AppClass (string), `x` = PolicyId (int64), `y` = BlockReason (uint8),
 /// `t` = blocked_since (uint64).
-/// Must match C++ tuple type in wellbeing_manager.cpp readBlockedApps.
+/// Must match C++ tuple type in handleGetBlockedAppsReply (dbus_thread.cpp).
 pub const BLOCKED_APP_SIGNATURE: &str = "(sxyt)";
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -317,7 +317,7 @@ mod tests {
         assert_eq!(GET_CURRENT_DOMAIN_METHOD, "GetCurrentDomain");
         // One member name shared by both session-agent interfaces.
         assert_eq!(NOTIFY_USER_METHOD, "NotifyUser");
-        assert_ne!(MANAGER_INTERFACE, BRIDGE_INTERFACE);
+        assert_ne!(PLUGIN_INTERFACE, BRIDGE_INTERFACE);
         assert_eq!(DOMAIN_EVENT_SIGNAL, "DomainEvent");
         assert_eq!(DOMAIN_EVENT_STRUCT_SIGNATURE, "(usu)");
         assert_eq!(DOMAIN_EVENT_TAG_FOCUS, 0);

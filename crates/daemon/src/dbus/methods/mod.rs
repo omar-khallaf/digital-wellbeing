@@ -17,7 +17,7 @@ use wellbeing_core::{
 use zbus::fdo;
 use zbus::interface;
 
-use crate::platform::linux::{BridgeManagerProxy, ManagerProxy};
+use crate::platform::linux::{BridgeProxy, PluginManagerProxy};
 
 use super::controller::DaemonInterface;
 use super::core::require_root;
@@ -142,7 +142,7 @@ impl DaemonInterface {
         let uid = self.auth_cache.authenticate(conn, header).await?;
         let instance = PluginInstanceId::new(&sender_str);
 
-        let builder = ManagerProxy::builder(conn)
+        let builder = PluginManagerProxy::builder(conn)
             .destination(sender_str)
             .map_err(|_| fdo::Error::Failed("plugin proxy creation failed".into()))?;
         let proxy = builder
@@ -198,7 +198,7 @@ impl DaemonInterface {
         let uid = self.auth_cache.authenticate(conn, header).await?;
         let instance = PluginInstanceId::new(&sender_str);
 
-        let builder = BridgeManagerProxy::builder(conn)
+        let builder = BridgeProxy::builder(conn)
             .destination(sender_str)
             .map_err(|_| fdo::Error::Failed("bridge proxy creation failed".into()))?;
         let proxy = builder

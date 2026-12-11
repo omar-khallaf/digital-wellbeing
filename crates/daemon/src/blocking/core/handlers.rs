@@ -168,7 +168,7 @@ mod tests {
         PolicyInput, TargetType, Uid,
         dbus_constants::{
             BRIDGE_INTERFACE, BRIDGE_OBJECT_PATH, DAEMON_BUS_NAME, DAEMON_OBJECT_PATH,
-            DOMAIN_EVENT_SIGNAL, MANAGER_INTERFACE, MANAGER_OBJECT_PATH,
+            DOMAIN_EVENT_SIGNAL, PLUGIN_INTERFACE, PLUGIN_OBJECT_PATH,
         },
     };
 
@@ -656,7 +656,7 @@ mod tests {
     /// exactly once, and the next day delivers again.
     #[tokio::test]
     async fn app_notify_routes_to_registered_plugin_and_records_throttle_on_delivery() {
-        use crate::blocking::test_support::{manager_proxy_at, setup, spawn_private_bus};
+        use crate::blocking::test_support::{plugin_proxy_at, setup, spawn_private_bus};
         use crate::platform::Platform;
 
         let Some(bus) = spawn_private_bus() else {
@@ -672,9 +672,9 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
         )
         .await;
-        let Some(proxy) = manager_proxy_at(bus.address()).await else {
+        let Some(proxy) = plugin_proxy_at(bus.address()).await else {
             eprintln!(
-                "skipping app_notify_routes_to_registered_plugin_and_records_throttle_on_delivery: cannot build manager proxy"
+                "skipping app_notify_routes_to_registered_plugin_and_records_throttle_on_delivery: cannot build plugin proxy"
             );
             return;
         };
@@ -797,7 +797,7 @@ mod tests {
     #[tokio::test]
     async fn notify_user_error_replies_retry_without_recording_throttle() {
         use crate::blocking::test_support::{
-            manager_proxy_at, setup_with_bridge_registry, spawn_private_bus,
+            plugin_proxy_at, setup_with_bridge_registry, spawn_private_bus,
         };
         use crate::platform::Platform;
 
@@ -811,9 +811,9 @@ mod tests {
         let plugin_fail = Arc::new(AtomicBool::new(true));
         let _plugin_server =
             serve_fake_plugin(bus.address(), plugin_recorder.clone(), plugin_fail.clone()).await;
-        let Some(plugin_proxy) = manager_proxy_at(bus.address()).await else {
+        let Some(plugin_proxy) = plugin_proxy_at(bus.address()).await else {
             eprintln!(
-                "skipping notify_user_error_replies_retry_without_recording_throttle: cannot build manager proxy"
+                "skipping notify_user_error_replies_retry_without_recording_throttle: cannot build plugin proxy"
             );
             return;
         };
@@ -1719,7 +1719,7 @@ mod tests {
         fail_notify: Arc<AtomicBool>,
     }
 
-    #[zbus::interface(name = "org.wellbeing.v1.Manager")]
+    #[zbus::interface(name = "org.wellbeing.v1.Plugin")]
     impl FakePlugin {
         async fn notify_user(&self, title: String, body: String) -> Result<(), zbus::fdo::Error> {
             self.notify_calls
@@ -1743,7 +1743,7 @@ mod tests {
         let conn = connect_at(address).await;
         conn.object_server()
             .at(
-                MANAGER_OBJECT_PATH,
+                PLUGIN_OBJECT_PATH,
                 FakePlugin {
                     notify_calls,
                     fail_notify,
@@ -1751,9 +1751,9 @@ mod tests {
             )
             .await
             .expect("serve fake plugin");
-        conn.request_name(MANAGER_INTERFACE)
+        conn.request_name(PLUGIN_INTERFACE)
             .await
-            .expect("own manager name");
+            .expect("own plugin name");
         conn
     }
 

@@ -1,6 +1,6 @@
 //! Browser-bridge D-Bus proxy (`org.wellbeing.v1.Bridge`).
 //!
-//! Mirrors the compositor-plugin `Manager` proxy: the daemon subscribes
+//! Mirrors the compositor-plugin `PluginManager` proxy: the daemon subscribes
 //! to the bridge's `DomainEvent` signal and parses each payload into a
 //! [`PlatformEvent`] for the enforcer's domain tracking.
 
@@ -27,7 +27,7 @@ use crate::platform::PlatformEvent;
     interface = "org.wellbeing.v1.Bridge",
     default_path = "/org/wellbeing/Bridge"
 )]
-pub trait BridgeManager {
+pub trait Bridge {
     #[zbus(signal)]
     fn domain_event(&self, tag: u32, domain: String, tab_id: u32) -> zbus::Result<()>;
 
@@ -83,14 +83,14 @@ pub enum ProbeOutcome {
 
 /// Client wrapper for one bridge: queries its current domain via
 /// `GetCurrentDomain` and asks it to display notifications via
-/// `NotifyUser`; mirror of `ManagerClient`.
-pub struct BridgeProbeClient {
+/// `NotifyUser`; mirror of `PluginManagerClient`.
+pub struct BridgeManagerClient {
     uid: Uid,
-    proxy: BridgeManagerProxy<'static>,
+    proxy: BridgeProxy<'static>,
 }
 
-impl BridgeProbeClient {
-    pub fn new(uid: Uid, proxy: BridgeManagerProxy<'static>) -> Self {
+impl BridgeManagerClient {
+    pub fn new(uid: Uid, proxy: BridgeProxy<'static>) -> Self {
         Self { uid, proxy }
     }
 
@@ -98,7 +98,7 @@ impl BridgeProbeClient {
         let val = match self.proxy.get_current_domain().await {
             Ok(v) => v,
             Err(e) => {
-                warn!(uid = ?self.uid, error = %e, "BridgeProbeClient::current_domain: D-Bus call failed");
+                warn!(uid = ?self.uid, error = %e, "BridgeManagerClient::current_domain: D-Bus call failed");
                 return ProbeOutcome::Unreachable;
             }
         };
@@ -106,7 +106,7 @@ impl BridgeProbeClient {
             Some(PlatformEvent::DomainFocus { domain, .. }) => ProbeOutcome::Domain(domain),
             Some(PlatformEvent::DomainUnfocus { .. }) => ProbeOutcome::Unfocused,
             other => {
-                warn!(uid = ?self.uid, event = ?other, "BridgeProbeClient::current_domain: unparsable probe reply");
+                warn!(uid = ?self.uid, event = ?other, "BridgeManagerClient::current_domain: unparsable probe reply");
                 ProbeOutcome::Unreachable
             }
         }

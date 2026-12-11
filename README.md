@@ -29,7 +29,7 @@ compositor and browser plugins for overlay enforcement and state tracking:
   stale-while-revalidate cache. **Resolves the daemon's bus at runtime** via a
   4-step algorithm (system present → session present → activate system →
   activate session), never hardcodes a bus.
-- **Compositor plugin** (`org.wellbeing.v1.Manager`) — renders app-level block
+- **Compositor plugin** (`org.wellbeing.v1.Plugin`) — renders app-level block
   overlays via OpenGL and emits the unified `Event` signal (with `EventTag`
   enum). Runs in the user's compositor session and resolves the daemon's bus
   using the **identical 4-step algorithm** as the GUI, so it always lands on the
@@ -53,7 +53,7 @@ crates/
 │   ├── logind.rs
 │   ├── signal.rs
 │   ├── store/          # DbPool, migrations, schema
-│   ├── platform/       # Platform trait + LinuxPlatform + ManagerClient
+│   ├── platform/       # Platform trait + LinuxPlatform + PluginManagerClient
 │   ├── dbus/           # org.wellbeing.v1.Controller server + RBAC
 │   ├── blocking/       # core/ data/ domain/ (EnforcerActor)
 │   ├── policy/         # core/ data/ domain/ (PolicyEngine)

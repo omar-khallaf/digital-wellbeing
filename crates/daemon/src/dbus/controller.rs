@@ -12,9 +12,7 @@ use futures::StreamExt;
 use crate::blocking::InternalEvent;
 use crate::categorization::data::CategorizationRepo;
 use crate::platform::PlatformEvent;
-use crate::platform::linux::{
-    BridgeManagerProxy, DomainEventStream, PluginRegistry, parse_domain_event,
-};
+use crate::platform::linux::{BridgeProxy, DomainEventStream, PluginRegistry, parse_domain_event};
 use crate::policy::data::PolicyRepo;
 use crate::reports::data::ReportsRepo;
 
@@ -72,7 +70,7 @@ trait DBusFdo {
 /// One registered bridge: authenticated uid plus its D-Bus proxy.
 struct BridgeClient {
     uid: Uid,
-    proxy: BridgeManagerProxy<'static>,
+    proxy: BridgeProxy<'static>,
     /// Wall-clock millis of the bridge's last `PingBridge` (stamped
     /// at registration too: registering is itself a liveness proof,
     /// covering the ticks before the bridge's first periodic ping).
@@ -105,7 +103,7 @@ impl BridgeRegistry {
         &mut self,
         instance_id: PluginInstanceId,
         uid: Uid,
-        proxy: BridgeManagerProxy<'static>,
+        proxy: BridgeProxy<'static>,
     ) {
         if let Some(old_id) = self.by_uid.insert(uid, instance_id.clone()) {
             if let Some(replaced) = self.clients.remove(&old_id) {
@@ -190,7 +188,7 @@ impl BridgeRegistry {
         self.by_uid.get(&uid).cloned()
     }
 
-    /// Clone the [`BridgeManagerProxy`] for a registered uid without
+    /// Clone the [`BridgeProxy`] for a registered uid without
     /// holding the registry lock across the subsequent D-Bus call,
     /// together with the instance it belongs to so callers can
     /// generation-check the answer. Returns `None` if no bridge is
@@ -198,7 +196,7 @@ impl BridgeRegistry {
     pub fn domain_proxy_for_uid(
         &self,
         uid: Uid,
-    ) -> Option<(PluginInstanceId, BridgeManagerProxy<'static>)> {
+    ) -> Option<(PluginInstanceId, BridgeProxy<'static>)> {
         let instance_id = self.by_uid.get(&uid)?;
         let client = self.clients.get(instance_id)?;
         Some((instance_id.clone(), client.proxy.clone()))

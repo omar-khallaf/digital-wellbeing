@@ -11,7 +11,7 @@ use futures::Stream;
 use tokio::sync::RwLock;
 use wellbeing_core::{AppClass, DomainPattern, EventType, Uid, WindowTitle};
 
-pub use linux::{BridgeManagerProxy, PluginRegistry};
+pub use linux::{BridgeProxy, PluginRegistry};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PowerEventKind {

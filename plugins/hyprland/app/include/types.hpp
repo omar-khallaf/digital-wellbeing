@@ -9,8 +9,8 @@ namespace wellbeing {
 inline constexpr auto DAEMON_INTERFACE = "org.wellbeing.v1.Controller";
 inline constexpr auto DAEMON_OBJECT_PATH = "/org/wellbeing/Controller";
 
-inline constexpr auto MANAGER_INTERFACE = "org.wellbeing.v1.Manager";
-inline constexpr auto MANAGER_OBJECT_PATH = "/org/wellbeing/Manager";
+inline constexpr auto PLUGIN_INTERFACE = "org.wellbeing.v1.Plugin";
+inline constexpr auto PLUGIN_OBJECT_PATH = "/org/wellbeing/Plugin";
 
 /// Unified Event signal name.
 inline constexpr auto EVENT_SIGNAL = "Event";

@@ -30,7 +30,7 @@ use wellbeing_core::*;
 
 use super::data::BlockingRepo;
 use crate::dbus::BridgeRegistry;
-use crate::platform::linux::{BridgeManagerProxy, BridgeProbeClient, ManagerClient, ProbeOutcome};
+use crate::platform::linux::{BridgeManagerClient, BridgeProxy, PluginManagerClient, ProbeOutcome};
 use crate::platform::{Platform, PlatformEvent, PowerEventKind};
 use crate::policy::Policy;
 use crate::policy::data::PolicyRepo;
@@ -85,7 +85,7 @@ async fn probe_domain_ticks(probes: Vec<DomainTickProbe>) -> Vec<(DomainTickProb
     let mut futures: FuturesUnordered<_> = probes
         .into_iter()
         .map(|probe| async move {
-            let client = BridgeProbeClient::new(probe.uid, probe.proxy.clone());
+            let client = BridgeManagerClient::new(probe.uid, probe.proxy.clone());
             let outcome = client.current_domain().await;
             (probe, outcome)
         })
@@ -218,7 +218,7 @@ struct DomainTickProbe {
     uid: Uid,
     tracked: Option<CurrentDomain>,
     instance_id: PluginInstanceId,
-    proxy: BridgeManagerProxy<'static>,
+    proxy: BridgeProxy<'static>,
 }
 
 pub struct EnforcerActor<P: Platform, C: Clock> {
@@ -574,7 +574,7 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
             return Ok(());
         };
 
-        let client = ManagerClient::new(uid, proxy);
+        let client = PluginManagerClient::new(uid, proxy);
         let focused = client.current_focus().await;
 
         let Some(event) = focused else {
@@ -746,7 +746,7 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
             warn!(?uid, "no plugin registered for app notification — dropping");
             return false;
         };
-        let client = ManagerClient::new(uid, proxy);
+        let client = PluginManagerClient::new(uid, proxy);
         match client.notify_user(title, body).await {
             Ok(()) => true,
             Err(e) => {
@@ -773,7 +773,7 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
             );
             return false;
         };
-        let client = BridgeProbeClient::new(uid, proxy);
+        let client = BridgeManagerClient::new(uid, proxy);
         match client.notify_user(title, body).await {
             Ok(()) => true,
             Err(e) => {
@@ -1549,7 +1549,7 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
         let Some((uid, proxy)) = proxy else {
             return Ok(());
         };
-        let client = ManagerClient::new(uid, proxy);
+        let client = PluginManagerClient::new(uid, proxy);
         let focused = client.current_focus().await;
         let Some(event) = focused else {
             reg.write().await.unregister_by_uid(owner_id);

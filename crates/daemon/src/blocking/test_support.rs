@@ -20,7 +20,7 @@ use wellbeing_core::{
 
 use crate::blocking::EnforcerActor;
 use crate::dbus::BridgeRegistry;
-use crate::platform::linux::{BridgeManagerProxy, ManagerProxy};
+use crate::platform::linux::{BridgeProxy, PluginManagerProxy};
 use crate::platform::{Platform, PlatformEvent, PluginRegistry};
 use crate::signal::DaemonSignal;
 use crate::store::{DbPool, StoreBuilder};
@@ -154,13 +154,13 @@ pub fn spawn_private_bus() -> Option<PrivateBus> {
 }
 
 /// Build a bridge proxy on a fresh connection to the bus at `address`.
-pub async fn bridge_proxy_at(address: &str) -> Option<BridgeManagerProxy<'static>> {
+pub async fn bridge_proxy_at(address: &str) -> Option<BridgeProxy<'static>> {
     let conn = zbus::connection::Builder::address(address)
         .ok()?
         .build()
         .await
         .ok()?;
-    BridgeManagerProxy::builder(&conn)
+    BridgeProxy::builder(&conn)
         .destination("org.wellbeing.v1.Bridge")
         .ok()?
         .build()
@@ -168,16 +168,16 @@ pub async fn bridge_proxy_at(address: &str) -> Option<BridgeManagerProxy<'static
         .ok()
 }
 
-/// Build a plugin (Manager) proxy on a fresh connection to the bus at
+/// Build a plugin proxy on a fresh connection to the bus at
 /// `address`, so tests can register a fake plugin in a registry.
-pub async fn manager_proxy_at(address: &str) -> Option<ManagerProxy<'static>> {
+pub async fn plugin_proxy_at(address: &str) -> Option<PluginManagerProxy<'static>> {
     let conn = zbus::connection::Builder::address(address)
         .ok()?
         .build()
         .await
         .ok()?;
-    ManagerProxy::builder(&conn)
-        .destination("org.wellbeing.v1.Manager")
+    PluginManagerProxy::builder(&conn)
+        .destination("org.wellbeing.v1.Plugin")
         .ok()?
         .build()
         .await

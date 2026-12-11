@@ -17,15 +17,15 @@ use wellbeing_core::{
 use zbus::proxy;
 use zvariant::OwnedValue;
 
-/// The `org.wellbeing.v1.Manager` D-Bus interface exposed by the compositor plugin.
+/// The `org.wellbeing.v1.Plugin` D-Bus interface exposed by the compositor plugin.
 ///
 /// Signals:
 ///   - `Event(payload: OwnedValue)` — unified event carrying a `(ussu)` struct.
 #[proxy(
-    interface = "org.wellbeing.v1.Manager",
-    default_path = "/org/wellbeing/Manager"
+    interface = "org.wellbeing.v1.Plugin",
+    default_path = "/org/wellbeing/Plugin"
 )]
-pub trait Manager {
+pub trait PluginManager {
     /// Unified event signal — `payload` is a D-Bus struct with signature `(ussu)`:
     ///
     ///   field | type   | contents
@@ -48,13 +48,13 @@ pub trait Manager {
     fn notify_user(&self, title: &str, body: &str) -> zbus::Result<()>;
 }
 
-pub struct ManagerClient {
+pub struct PluginManagerClient {
     pub uid: Uid,
-    proxy: ManagerProxy<'static>,
+    proxy: PluginManagerProxy<'static>,
 }
 
-impl ManagerClient {
-    pub fn new(uid: Uid, proxy: ManagerProxy<'static>) -> Self {
+impl PluginManagerClient {
+    pub fn new(uid: Uid, proxy: PluginManagerProxy<'static>) -> Self {
         Self { uid, proxy }
     }
 
@@ -68,12 +68,12 @@ impl ManagerClient {
             Ok(v) => {
                 let parsed = parse_event_payload(v, self.uid);
                 if parsed.is_none() {
-                    warn!(uid = ?self.uid, "ManagerClient::current_focus: D-Bus call succeeded but parse failed");
+                    warn!(uid = ?self.uid, "PluginManagerClient::current_focus: D-Bus call succeeded but parse failed");
                 }
                 parsed
             }
             Err(e) => {
-                warn!(uid = ?self.uid, error = %e, "ManagerClient::current_focus: D-Bus call failed");
+                warn!(uid = ?self.uid, error = %e, "PluginManagerClient::current_focus: D-Bus call failed");
                 None
             }
         }
@@ -88,7 +88,7 @@ impl ManagerClient {
 }
 
 pub struct PluginRegistry {
-    clients: HashMap<PluginInstanceId, ManagerClient>,
+    clients: HashMap<PluginInstanceId, PluginManagerClient>,
     by_uid: HashMap<Uid, PluginInstanceId>,
 }
 
@@ -104,13 +104,13 @@ impl PluginRegistry {
         &mut self,
         instance_id: PluginInstanceId,
         uid: Uid,
-        proxy: ManagerProxy<'static>,
+        proxy: PluginManagerProxy<'static>,
     ) {
         if let Some(old_id) = self.by_uid.insert(uid, instance_id.clone()) {
             self.clients.remove(&old_id);
             warn!(?uid, "replaced plugin instance");
         }
-        let client = ManagerClient::new(uid, proxy);
+        let client = PluginManagerClient::new(uid, proxy);
         info!(?instance_id, ?uid, "plugin registered");
         self.clients.insert(instance_id, client);
     }
@@ -127,11 +127,11 @@ impl PluginRegistry {
         self.by_uid.keys().copied().collect()
     }
 
-    /// Clone the [`ManagerProxy`] for a registered uid without holding the
+    /// Clone the [`PluginManagerProxy`] for a registered uid without holding the
     /// registry lock across the subsequent D-Bus call.
     ///
     /// Returns `None` if no plugin is registered for that uid.
-    pub fn focus_proxy_for_uid(&self, uid: Uid) -> Option<(Uid, ManagerProxy<'static>)> {
+    pub fn focus_proxy_for_uid(&self, uid: Uid) -> Option<(Uid, PluginManagerProxy<'static>)> {
         let instance_id = self.by_uid.get(&uid)?;
         let client = self.clients.get(instance_id)?;
         Some((client.uid, client.proxy.clone()))

@@ -9,12 +9,12 @@ mod bridge;
 mod manager;
 
 pub use bridge::{
-    BridgeManagerProxy, BridgeProbeClient, DomainEventStream, ProbeOutcome, parse_domain_event,
+    BridgeManagerClient, BridgeProxy, DomainEventStream, ProbeOutcome, parse_domain_event,
 };
-pub use manager::{ManagerClient, ManagerProxy, PluginRegistry};
+pub use manager::{PluginManagerClient, PluginManagerProxy, PluginRegistry};
 
 /// Capacity of the unified platform-event channel. Matches the
-/// per-plugin (manager) and per-bridge (controller) channels feeding
+/// per-plugin and per-bridge channels feeding
 /// it: backpressure propagates to the plugin/bridge signal tasks
 /// (`send().await`) instead of queueing unboundedly in RAM.
 pub(crate) const EVENT_CHANNEL_CAPACITY: usize = 256;

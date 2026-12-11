@@ -31,7 +31,7 @@ namespace wellbeing {
 /// Build and send Event signal with variant containing struct(ussu).
 static void sendDbusSignal(sd_bus *bus, uint32_t tag, const char *wClass, const char *wTitle, uint32_t powerTag) {
     sd_bus_message *m = nullptr;
-    int r = sd_bus_message_new_signal(bus, &m, MANAGER_OBJECT_PATH, MANAGER_INTERFACE, EVENT_SIGNAL);
+    int r = sd_bus_message_new_signal(bus, &m, PLUGIN_OBJECT_PATH, PLUGIN_INTERFACE, EVENT_SIGNAL);
     if (r < 0) {
         logErr("sendDbusSignal: new_signal failed");
         return;
@@ -480,9 +480,9 @@ void DbusThread::run() {
         }
     }
 
-    // Export Manager interface on both buses so the daemon can call
+    // Export Plugin interface on both buses so the daemon can call
     // GetFocusState regardless of which bus it connects on.
-    static const sd_bus_vtable manager_vtable[] = {
+    static const sd_bus_vtable plugin_vtable[] = {
         SD_BUS_VTABLE_START(0),
         SD_BUS_METHOD("GetFocusState", "", "v", &DbusThread::onGetFocusState, SD_BUS_VTABLE_UNPRIVILEGED),
         SD_BUS_METHOD("NotifyUser", "ss", "", &DbusThread::onNotifyUser, SD_BUS_VTABLE_UNPRIVILEGED),
@@ -494,11 +494,11 @@ void DbusThread::run() {
         if (bus == nullptr) {
             return;
         }
-        r = sd_bus_add_object_vtable(bus, nullptr, MANAGER_OBJECT_PATH, MANAGER_INTERFACE, manager_vtable, this);
+        r = sd_bus_add_object_vtable(bus, nullptr, PLUGIN_OBJECT_PATH, PLUGIN_INTERFACE, plugin_vtable, this);
         if (r < 0) {
-            logErr(std::string{"DbusThread: export Manager on "} + label + " failed");
+            logErr(std::string{"DbusThread: export Plugin on "} + label + " failed");
         } else {
-            logInfo(std::string{"DbusThread: exported Manager on "} + label);
+            logInfo(std::string{"DbusThread: exported Plugin on "} + label);
         }
     };
     exportVtable(m_sysBus.get(), "system bus");
