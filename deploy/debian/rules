@@ -65,8 +65,6 @@ override_dh_auto_install:
 	# Common D-Bus policy (shared by all components)
 	install -Dm644 deploy/dbus/org.wellbeing.v1.Controller.conf \
 		debian/wellbeing-common/usr/share/dbus-1/system.d/org.wellbeing.v1.Controller.conf
-	install -Dm644 deploy/dbus/org.wellbeing.v1.Manager.conf \
-		debian/wellbeing-common/usr/share/dbus-1/system.d/org.wellbeing.v1.Manager.conf
 
 	# Systemd unit (system daemon)
 	install -Dm644 deploy/systemd/digital-wellbeing-daemon.service \

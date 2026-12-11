@@ -38,7 +38,7 @@ The plugin subscribes to logind and GNOME ScreenSaver on the appropriate buses:
 Plugin-side flow (suspend example; others analogous):
 
 logind signal PrepareForSleep(TRUE) │ ▼ Plugin `handlePrepareForSleep(true)` →
-emits Event signal │ ▼ Daemon receives Event from Manager interface → buffers in
+emits Event signal │ ▼ Daemon receives Event from Plugin interface → buffers in
 EventBuffer │ ▼ EnforcerActor handles close event on next buffer flush → credits
 interval
 
@@ -76,12 +76,12 @@ involved on the daemon side.
 | Wayfire     | wellbeing-plugin                | Wayfire plugin + D-Bus | Roadmap   |
 | GNOME Shell | wellbeing-extension             | GJS + D-Bus            | Roadmap   |
 
-All compositors implement the same org.wellbeing.v1.Manager D-Bus interface at
-the same object path (/org/wellbeing/Manager), but each plugin instance connects
+All compositors implement the same org.wellbeing.v1.Plugin D-Bus interface at
+the same object path (/org/wellbeing/Plugin), but each plugin instance connects
 anonymously — the bus daemon assigns a unique bus name (:1.xxx). Discovery is
 reverse: at startup each plugin calls Controller.RegisterPlugin(), so the daemon
 learns the caller's real uid (via SO_PEERCRED) and unique bus name (from
-header.sender()). The daemon does not probe a single org.wellbeing.v1.Manager
+header.sender()). The daemon does not probe a single org.wellbeing.v1.Plugin
 name; it watches NameOwnerChanged for each registered plugin's unique bus name
 to detect connect/disconnect (see
 [04-plugin-ipc.md](./04-plugin-ipc.md#multi-instance-plugin-support)).

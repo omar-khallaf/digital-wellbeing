@@ -18,7 +18,7 @@ parallel where noted.
 - [x] `daemon/src/store/*`: `DbPool`, `StoreBuilder`, initial schema setup, WAL
       mode.
 - [x] `daemon/src/platform/*`: `Platform` trait + `LinuxPlatform` +
-      `ManagerClient` (system D-Bus, `NameOwnerChanged` discovery).
+      `PluginManagerClient` (system D-Bus, `NameOwnerChanged` discovery).
 - [x] `daemon/src/dbus/mod.rs`: `org.wellbeing.v1.Controller` server + RBAC +
       `DaemonPublicKey` + `RegisterPlugin`.
 

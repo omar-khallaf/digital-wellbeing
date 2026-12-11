@@ -297,8 +297,6 @@ install path):
 ```bash
 sudo install -Dm644 deploy/dbus/org.wellbeing.v1.Controller.conf \
   /etc/dbus-1/system.d/org.wellbeing.v1.Controller.conf
-sudo install -Dm644 deploy/dbus/org.wellbeing.v1.Manager.conf \
-  /etc/dbus-1/system.d/org.wellbeing.v1.Manager.conf
 sudo sed 's|/usr/bin/wellbeing-daemon|/usr/local/bin/wellbeing-daemon|' \
   deploy/system-services/org.wellbeing.v1.Controller.service \
   | sudo tee /usr/share/dbus-1/system-services/org.wellbeing.v1.Controller.service
@@ -526,7 +524,6 @@ unit recreates it empty on next install).
 sudo systemctl disable --now digital-wellbeing-daemon.service
 sudo rm /etc/systemd/system/digital-wellbeing-daemon.service \
         /etc/dbus-1/system.d/org.wellbeing.v1.Controller.conf \
-        /etc/dbus-1/system.d/org.wellbeing.v1.Manager.conf \
         /usr/share/dbus-1/system-services/org.wellbeing.v1.Controller.service \
         /usr/local/bin/wellbeing-daemon \
         /usr/local/bin/wellbeing-gui \

@@ -10,7 +10,7 @@ topics. Each concern lives in its own file (see the index below).
 | 01  | [01-rationale.md](./01-rationale.md)                     | "Why" essays: platform abstraction, gpui, D-Bus plugin IPC                                                                |
 | 02  | [02-platform.md](./02-platform.md)                       | The Platform trait, OverlayConfig, per-platform builders, concurrency model, PlatformEvent event model                    |
 | 03  | [03-linux-platform.md](./03-linux-platform.md)           | Linux Platform impl: app metadata resolution, power/session state handling, compositor support                            |
-| 04  | [04-plugin-ipc.md](./04-plugin-ipc.md)                   | org.wellbeing.v1.Manager D-Bus contract, declarative block state (BlockedApps), overlay lifecycle, multi-instance plugins |
+| 04  | [04-plugin-ipc.md](./04-plugin-ipc.md)                   | org.wellbeing.v1.Plugin D-Bus contract, declarative block state (BlockedApps), overlay lifecycle, multi-instance plugins |
 | 05  | [05-daemon-auth.md](./05-daemon-auth.md)                 | Daemon-plugin trust model: D-Bus name ownership, SO_PEERCRED authentication, no crypto                                    |
 | 06  | [06-daemon-dbus.md](./06-daemon-dbus.md)                 | org.wellbeing.v1.Controller D-Bus server, error mapping, GUI D-Bus client architecture                                    |
 | 07  | [07-rbac.md](./07-rbac.md)                               | Per-user RBAC model, policy visibility, EnforcerActor per-user application, data-model changes                            |
@@ -78,7 +78,7 @@ Key architectural properties:
   bus in system mode, session bus in session mode):
   - org.wellbeing.v1.Controller (daemon) — policy CRUD with RBAC, usage queries,
     state change signals
-  - org.wellbeing.v1.Manager (plugin) — focus events, user actions, current
+  - org.wellbeing.v1.Plugin (plugin) — focus events, user actions, current
     focus property. Plugin reads block state from daemon's BlockedApps property
     (see 04-plugin-ipc.md)
 - Per-user enforcement with RBAC — the daemon authorizes every D-Bus method call

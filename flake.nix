@@ -624,7 +624,6 @@
               dbusPackage = pkgs.runCommand "wellbeing-dbus-files" { } ''
                 mkdir -p $out/share/dbus-1/system.d $out/share/dbus-1/system-services
                 cp "${cfg.dbusPolicyDir}/org.wellbeing.v1.Controller.conf" $out/share/dbus-1/system.d/
-                cp "${cfg.dbusPolicyDir}/org.wellbeing.v1.Manager.conf" $out/share/dbus-1/system.d/
                 substitute "${cfg.dbusSystemService}" \
                   $out/share/dbus-1/system-services/org.wellbeing.v1.Controller.service \
                   --replace-fail /usr/bin/wellbeing-daemon ${cfg.package}/bin/wellbeing-daemon

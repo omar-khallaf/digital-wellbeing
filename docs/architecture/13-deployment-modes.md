@@ -16,7 +16,7 @@ the degraded-mode behavior. The D-Bus interface itself is unchanged
 | Session | uid > 0       | session bus                         | $XDG_DATA_HOME/digital-wellbeing/db.sqlite | Single-user | Pass-through (own uid only) |
 
 Both modes expose the identical org.wellbeing.v1.Controller interface and the
-same org.wellbeing.v1.Manager plugin contract. Clients and plugins are
+same org.wellbeing.v1.Plugin plugin contract. Clients and plugins are
 bus-agnostic: they listen on both busses simultaneously and use a 4-step
 preference algorithm to select which bus hosts the daemon (below), never
 hardcode it. This dual-bus design enables recovery from daemon restarts even if
@@ -131,7 +131,7 @@ This resolves
 The compositor plugin runs inside the user's session. Unlike the old design
 (which probed both busses ephemerally and connected to only one), the plugin now
 connects to both busses permanently at startup and holds both connections for
-the lifetime of the plugin. The org.wellbeing.v1.Manager interface is registered
+the lifetime of the plugin. The org.wellbeing.v1.Plugin interface is registered
 on both connections so the daemon can reach the plugin regardless of which bus
 it lives on.
 
@@ -172,7 +172,7 @@ the plugin needing to reconnect to D-Bus itself.
 The plugin (Hyprland, sdbus-c++) creates two permanent connections at startup
 and uses an instance method to select the active daemon bus. A DaemonBus enum
 with variants None, System, and Session replaces the old single-bus variant. The
-WellbeingManager class holds both connections, two registered objects (one per
+The plugin's D-Bus thread holds both connections, two registered objects (one per
 bus), a single active daemon proxy, and the active bus enumeration.
 
 The resolution method implements the same 4-step algorithm: check if the daemon
@@ -191,7 +191,7 @@ PLUGIN_INIT:
 1. Create PluginState
 2. Create LockManager
 3. Connect to BOTH busses permanently
-4. Construct WellbeingManager with both connections a. Register Manager
+4. Construct the D-Bus thread with both connections a. Register the Plugin
    interface on both connections b. Run resolveActiveDaemonBus() c. If daemon
    found, create daemon proxy, RegisterPlugin, read BlockedApps d. Subscribe to
    NameOwnerChanged on both connections e. Enter event loop on both connections
@@ -200,7 +200,7 @@ PLUGIN_INIT:
 PLUGIN_EXIT:
 
 1. Stop event loops
-2. Destroy WellbeingManager (drops both connections)
+2. Destroy the D-Bus thread (drops both connections)
 3. Destroy PluginState
 
 ## Deploy Artifacts

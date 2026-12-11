@@ -18,7 +18,7 @@ Status: **DONE** (A1–A3 completed in initial workspace restructuring)
 | Step | File(s)                 | What                                         |
 | ---- | ----------------------- | -------------------------------------------- |
 | B1   | `daemon/src/store/*`    | DbPool, StoreBuilder, migrations, schema.rs  |
-| B2   | `daemon/src/platform/*` | Platform trait, LinuxPlatform, ManagerClient |
+| B2   | `daemon/src/platform/*` | Platform trait, LinuxPlatform, PluginManagerClient |
 | B3   | `daemon/src/dbus/*`     | org.wellbeing.v1.Controller server + RBAC    |
 
 Status: **DONE** (B1–B3 completed)

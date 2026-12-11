@@ -249,7 +249,7 @@ name (from header.sender()), and tracks the instance in PluginRegistry, watching
 the plugin's connection for connect/disconnect. (see
 [04-plugin-ipc.md](../architecture/04-plugin-ipc.md#multi-instance-plugin-support)).
 
-D-Bus Interface (org.wellbeing.v1.Manager):
+D-Bus Interface (org.wellbeing.v1.Plugin):
 
 The plugin exposes signals and a property, but no methods for the daemon to
 call. The daemon never commands the plugin — block state is shared declaratively
@@ -349,7 +349,7 @@ and enforcement is temporarily lost — the app runs without input trapping.
 2. The dashboard is read-only regarding block state. `BlockedApps` persists.
 3. When the plugin reconnects, it re-reads `BlockedApps` from the daemon and
    re-establishes overlays for all blocked apps. The daemon subscribes to
-   `NameOwnerChanged` on the daemon's bus for `org.wellbeing.v1.Manager` and
+   `NameOwnerChanged` on the daemon's bus for `org.wellbeing.v1.Plugin` and
    re-evaluates on reconnect — if the app is still focused and blocked,
    `BlockedApps` is already set, so the plugin shows the overlay.
 4. Blocks are lifted only by policy edits, not by plugin disconnect/reconnect

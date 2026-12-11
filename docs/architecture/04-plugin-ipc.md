@@ -18,7 +18,7 @@ user while enabling cross-bus daemon restart recovery.
 
 No compositor detection, no socket path configuration, no feature gates.
 
-## D-Bus Interface — org.wellbeing.v1.Manager
+## D-Bus Interface — org.wellbeing.v1.Plugin
 
 The plugin exposes a single interface with signals and a property. It has no
 method for the daemon to call — the daemon never commands the plugin. The plugin
@@ -27,7 +27,7 @@ consumer of daemon block state.
 
 ```mermaid
 flowchart LR
-    subgraph Plugin["org.wellbeing.v1.Manager"]
+    subgraph Plugin["org.wellbeing.v1.Plugin"]
         direction LR
         S1[Event signal]
         S2[BlockedAppsChanged signal]
@@ -187,7 +187,7 @@ triggers overlay removal.
 
 Idle/Resume are produced by the compositor plugin, not logind. The plugin tracks
 user activity (keyboard, mouse, touchpad, and video-player playback) and exposes
-it via the unified Event D-Bus signal on org.wellbeing.v1.Manager. The daemon
+it via the unified Event D-Bus signal on org.wellbeing.v1.Plugin. The daemon
 subscribes and maps Idle -> Idle (pause), Resume -> Resume (unpause)
 PlatformEvents.
 
@@ -216,7 +216,7 @@ Key points:
 ## Plugin Registration (Reverse Discovery)
 
 Each plugin instance connects to both system and session D-Bus busses
-permanently at startup. The org.wellbeing.v1.Manager interface is registered on
+permanently at startup. The org.wellbeing.v1.Plugin interface is registered on
 both connections so the daemon can reach the plugin from either bus. The plugin
 then runs resolveActiveDaemonBus() and calls Controller.RegisterPlugin() on the
 resolved connection.
@@ -242,7 +242,7 @@ sequenceDiagram
     Note over P: Startup
     P->>P: Connect system bus (anonymous)
     P->>P: Connect session bus (anonymous)
-    P->>P: Register Manager interface on both
+    P->>P: Register Plugin interface on both
     P->>P: resolveActiveDaemonBus()
     P->>D: RegisterPlugin()
 

@@ -63,7 +63,6 @@ scoping is desired.
 Install from repo; do not copy-paste this section into system files.
 
 - deploy/dbus/org.wellbeing.v1.Controller.conf -> /usr/share/dbus-1/system.d/
-- deploy/dbus/org.wellbeing.v1.Manager.conf -> /usr/share/dbus-1/system.d/
 
 ### Daemon policy
 
@@ -71,10 +70,6 @@ The controller policy file grants own and send/receive to the owning user and
 root. The own is also granted to context=default because the daemon runs as root
 yet may need the policy active before root's session is fully initialized.
 Root's own is the primary rule; context=default is a fallback.
-
-### Plugin policy
-
-The manager policy file grants send/receive to the owning user.
 
 ## D-Bus Activation (Optional)
 

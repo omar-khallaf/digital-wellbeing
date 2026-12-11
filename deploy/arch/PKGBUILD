@@ -72,8 +72,6 @@ package_digital-wellbeing-common() {
 
   install -Dm644 deploy/dbus/org.wellbeing.v1.Controller.conf \
     "$pkgdir/usr/share/dbus-1/system.d/org.wellbeing.v1.Controller.conf"
-  install -Dm644 deploy/dbus/org.wellbeing.v1.Manager.conf \
-    "$pkgdir/usr/share/dbus-1/system.d/org.wellbeing.v1.Manager.conf"
   install -Dm644 deploy/systemd/digital-wellbeing-daemon.service \
     "$pkgdir/usr/lib/systemd/system/digital-wellbeing-daemon.service"
   install -Dm644 deploy/system-services/org.wellbeing.v1.Controller.service \
