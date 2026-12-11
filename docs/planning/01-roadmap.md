@@ -258,40 +258,50 @@ follows the same architectural pattern: connect to both D-Bus busses, register
 with the daemon via reverse discovery, expose a D-Bus interface with signals,
 and let the daemon subscribe.
 
-- [ ] **Bridge binary (Rust):** A per-user process that runs as the same uid.
+- [x] **Bridge binary (Rust):** A per-user process that runs as the same uid.
       Connects to both system and session D-Bus busses permanently (same 4-step
       resolution as the compositor plugin).
-- [ ] **D-Bus interface (`org.wellbeing.v1.Bridge`):** - Exposes a
+- [x] **D-Bus interface (`org.wellbeing.v1.Bridge`):** - Exposes a
       `DomainEvent(tag: u32, domain: s, tab_id: u32)` signal (tag=0 Focus, tag=1
       Unfocus, tag=2 Block). Mirrors the compositor plugin's `Event` signal but
-      for domains. - Optionally exposes a `CurrentDomain` property (parallel to
-      `CurrentFocus`) for crash recovery / startup sync. - Registered on both
-      bus connections so the daemon can reach it from either bus.
-- [ ] **Reverse registration:** At startup, the bridge calls `RegisterBridge()`
+      for domains. - Exposes a `GetCurrentDomain()` method (parallel to
+      `GetFocusState`) returning a Variant-wrapped `(usu)` struct for crash
+      recovery / startup sync (supersedes the former `CurrentDomain` property
+      wording). - Registered on both bus connections so the daemon can reach
+      it from either bus.
+- [x] **Reverse registration:** At startup, the bridge calls `RegisterBridge()`
       on the daemon's `org.wellbeing.v1.Controller`. The daemon: 1. Reads
       `SO_PEERCRED` uid from the connection. 2. Reads the unique bus name from
       `header.sender()`. 3. Creates a proxy to the bridge's interface. 4.
       Subscribes to the `DomainEvent` signal stream.
-- [ ] **Communication with extension (native messaging):** - Receives JSON
+- [x] **Communication with extension (native messaging):** - Receives JSON
       messages from the extension on stdin (tab focus, unfocus, navigation,
       window focus change). - Translates each message into a `DomainEvent` D-Bus
       signal emission. - Subscribes to the daemon's `DomainBlocked` signal →
       writes JSON to stdout (read by the extension via the persistent native
       messaging port).
-- [ ] **Lifecycle management:** - Daemon tracks the bridge instance in
-      BridgeRegistry (parallel to PluginRegistry), watching `NameOwnerChanged`
-      for the bridge's unique bus name to detect crash/disconnect. - On daemon
-      disconnect/reconnect: bridge re-runs 4-step resolution, re-calls
-      `RegisterBridge`, re-subscribes to `DomainBlocked`. - On bridge crash:
-      daemon cleans up any pending domain state for that uid. When the bridge
+- [x] **Lifecycle management:** - Daemon tracks the bridge instance in
+      BridgeRegistry (parallel to PluginRegistry). Crash/disconnect detection
+      is by signal-stream-end synthesis + tick probe of `GetCurrentDomain` —
+      there is deliberately **no daemon-side `NameOwnerChanged` watcher**
+      (supersedes the former wording); the **bridge-side**
+      `NameOwnerChanged` watcher is kept (plugin mirror): disappeared ⇒
+      emits gated off, bus retained; appeared/restarted ⇒ re-register
+      (resubscribe only on bus change). - On daemon disconnect/reconnect:
+      bridge re-registers via the watcher and re-emits its current focus as
+      a resync after the `RegisterBridge` reply. - On bridge crash: daemon
+      cleans up any pending domain state for that uid. When the bridge
       reappears, full re-registration restores tracking.
 - [ ] **Native messaging manifest:** JSON deployed to the browser's native
       messaging hosts directory (e.g. `~/.mozilla/native-messaging-hosts/` or
       `/etc/opt/chrome/native-messaging-hosts/`). Maps `com.wellbeing.bridge` to
       the bridge binary path.
-- [ ] **Lifecycle:** The browser auto-starts the bridge on first
+- [x] **Lifecycle:** The browser auto-starts the bridge on first
       `runtime.connectNative`. The bridge exits when the browser closes the
-      port. Single instance per user.
+      port (stdin EOF ⇒ exit 0). Single instance per user: one bridge per
+      browser profile connection, no lockfile — the daemon's
+      replace-on-register is the arbiter if two browsers race (v1
+      limitation, documented in the bridge crate).
 
 ### G4 — Browser Extension (MV3 + Firefox)
 

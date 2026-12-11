@@ -1,0 +1,32 @@
+[package]
+name = "wellbeing-bridge"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "wellbeing-bridge"
+path = "src/main/mod.rs"
+
+[lib]
+name = "wellbeing_bridge"
+path = "src/lib.rs"
+
+[dependencies]
+wellbeing-core = { path = "../core" }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time", "io-util", "io-std"] }
+tokio-util = { version = "0.7" }
+thiserror.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+zbus.workspace = true
+zvariant.workspace = true
+futures = "0.3"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+zbus.workspace = true
+wellbeing-core = { path = "../core" }
+tempfile = "3"
