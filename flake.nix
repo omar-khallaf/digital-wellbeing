@@ -174,17 +174,39 @@
           };
           # Same pinned stable toolchain as the devShell (see perSystem):
           # host-default target per system, no explicit `targets` needed.
-          rustToolchain = pkgs.rust-bin.stable.latest.default.override {
-            extensions = [
-              "rust-src"
-              "rust-analyzer"
-              "clippy"
-            ];
-          };
+          mkRustToolchain = extensions: pkgs.rust-bin.stable.latest.default.override { inherit extensions; };
+          rustToolchain = mkRustToolchain [
+            "rust-src"
+            "rust-analyzer"
+            "clippy"
+          ];
           rustPlatform = pkgs.makeRustPlatform {
             cargo = rustToolchain;
             rustc = rustToolchain;
           };
+          # Bridge-only lean toolchain: without the rust-src component,
+          # std panic locations stay relative instead of embedding the
+          # toolchain store path in the binary. That reference would
+          # otherwise poison the requisites closure and trip the Firefox
+          # wrapper's disallowedRequisites check when the bridge package
+          # is registered as a native-messaging host for Firefox.
+          bridgeRustToolchain = mkRustToolchain [ ];
+          bridgeRustPlatform = pkgs.makeRustPlatform {
+            cargo = bridgeRustToolchain;
+            rustc = bridgeRustToolchain;
+          };
+          # Static-musl bridge: nixpkgs' own rustPlatform for the musl
+          # cross pkgs (its rustc is a static musl binary that runs on
+          # the builder), plus RUSTFLAGS crt-static on the package for
+          # self-contained linking. The resulting binary needs no
+          # libc/loader at runtime, so it direct-execs where the dynamic
+          # store binary cannot (e.g. inside a Flatpak sandbox).
+          muslCrossPkgs =
+            if system == "aarch64-linux" then
+              pkgs.pkgsCross.aarch64-multiplatform-musl
+            else
+              pkgs.pkgsCross.musl64;
+          staticMuslRustPlatform = muslCrossPkgs.rustPlatform;
           cargoLock = {
             lockFile = ./Cargo.lock;
             outputHashes = {
@@ -194,6 +216,18 @@
               "gpui-kit-assets-0.13.0" = "sha256-0+4KWSWCe9SuCqA5t5MpJIgxDCZXMUxzN3HrtXTu30A=";
             };
           };
+          # Shared by the dynamic and static-musl bridge packages. The
+          # lib/mozilla manifest is the shape nixpkgs' Firefox wrapper
+          # consumes: programs.firefox.nativeMessagingHosts packages must
+          # ship lib/mozilla/native-messaging-hosts/*.json, which the
+          # wrapper symlinks under MOZ_SYSTEM_DIR/native-messaging-hosts.
+          bridgePostInstall = ''
+            mkdir -p $out/share/wellbeing/deploy
+            cp -r extension $out/share/wellbeing/extension
+            cp -r deploy/native-messaging $out/share/wellbeing/deploy/native-messaging
+            mkdir -p $out/lib/mozilla/native-messaging-hosts
+            printf '{"name":"com.wellbeing.bridge","description":"Digital Wellbeing domain bridge","path":"%s/bin/wellbeing-bridge","type":"stdio","allowed_extensions":["wellbeing-bridge@digital-wellbeing.khallaf.uk"]}\n' "$out" > "$out/lib/mozilla/native-messaging-hosts/com.wellbeing.bridge.json"
+          '';
         in
         rec {
           wellbeing-daemon = rustPlatform.buildRustPackage {
@@ -223,7 +257,7 @@
             };
           };
 
-          wellbeing-bridge = rustPlatform.buildRustPackage {
+          wellbeing-bridge = bridgeRustPlatform.buildRustPackage {
             pname = "wellbeing-bridge";
             version = "0.1.0";
             src = ./.;
@@ -239,13 +273,32 @@
             # binary path explicitly via its required --bridge flag.
             doCheck = false;
             dontStrip = false;
-            postInstall = ''
-              mkdir -p $out/share/wellbeing/deploy
-              cp -r extension $out/share/wellbeing/extension
-              cp -r deploy/native-messaging $out/share/wellbeing/deploy/native-messaging
-            '';
+            postInstall = bridgePostInstall;
             meta = with pkgs.lib; {
               description = "Digital Wellbeing native-messaging bridge";
+              license = licenses.mit;
+              platforms = platforms.linux;
+            };
+          };
+
+          wellbeing-bridge-static = staticMuslRustPlatform.buildRustPackage {
+            pname = "wellbeing-bridge-static";
+            version = "0.1.0";
+            src = ./.;
+            inherit cargoLock;
+            cargoBuildFlags = [
+              "-p"
+              "wellbeing-bridge"
+            ];
+            # Same pure-Rust dep tree as wellbeing-bridge. RUSTFLAGS env
+            # wins over the cargo setup hook's target rustflags, giving
+            # self-contained (crt-static) linking for the musl target.
+            RUSTFLAGS = "-C target-feature=+crt-static";
+            doCheck = false;
+            dontStrip = false;
+            postInstall = bridgePostInstall;
+            meta = with pkgs.lib; {
+              description = "Digital Wellbeing native-messaging bridge (static musl)";
               license = licenses.mit;
               platforms = platforms.linux;
             };
@@ -416,11 +469,158 @@
                 default = ./deploy/system-services/org.wellbeing.v1.Controller.service;
                 description = "D-Bus system-service activation file for the daemon.";
               };
+
+              gui = {
+                enable = mkOption {
+                  type = types.bool;
+                  default = true;
+                  description = ''
+                    Install the Digital Wellbeing GUI (wellbeing-gui, with
+                    its desktop entry and icon) into the system profile.
+                    Defaults to true when the module is enabled: enabling
+                    digital-wellbeing now also installs the GUI, not only
+                    the daemon. Set false to install only the daemon (and
+                    bridge, unless bridge.enable is also false).
+                  '';
+                };
+
+                package = mkOption {
+                  type = types.package;
+                  default = packages.${pkgs.stdenv.hostPlatform.system}.wellbeing-gui;
+                  description = "GUI package to install when gui.enable is true.";
+                };
+              };
+
+              bridge = {
+                enable = mkOption {
+                  type = types.bool;
+                  default = true;
+                  description = ''
+                    Install the native-messaging bridge (wellbeing-bridge)
+                    into the system profile and install system-wide
+                    native-messaging manifests under /etc for Chrome
+                    (/etc/opt/chrome/native-messaging-hosts/, which native
+                    Brave on Linux also reads), Chromium
+                    (/etc/chromium/native-messaging-hosts/), and Firefox
+                    (/etc/firefox/native-messaging-hosts/). Defaults to
+                    true when the module is enabled. The Chromium-family
+                    manifests carry the unpacked-extension ID computed
+                    from the bridge package's store extension directory
+                    (share/wellbeing/extension/chromium inside the bridge
+                    package), so the extension must be loaded unpacked
+                    from that store path for the origin to match. For Firefox, the bridge
+                    package is also registered via
+                    programs.firefox.nativeMessagingHosts.packages, which
+                    is the path nixpkgs-packaged Firefox actually reads
+                    (the wrapper's MOZ_SYSTEM_DIR/native-messaging-hosts).
+                  '';
+                };
+
+                package = mkOption {
+                  type = types.package;
+                  default = packages.${pkgs.stdenv.hostPlatform.system}.wellbeing-bridge;
+                  description = ''
+                    Bridge package to install and reference from the
+                    native-messaging manifests when bridge.enable is true.
+                    Must ship bin/wellbeing-bridge,
+                    share/wellbeing/extension/chromium, and
+                    lib/mozilla/native-messaging-hosts/com.wellbeing.bridge.json.
+                    The default wellbeing-bridge binary is dynamically
+                    linked to the Nix store libc/loader and cannot be
+                    direct-exec'd inside a Flatpak sandbox (e.g. Flatpak
+                    Brave); the flake's wellbeing-bridge-static (static
+                    musl) package qualifies as bridge.package and
+                    direct-execs there, though Flatpak browsers still
+                    need a per-user Flatpak manifest instead of the
+                    system-wide manifests above.
+                  '';
+                };
+              };
+
+              hyprland = {
+                enable = mkOption {
+                  type = types.bool;
+                  default = false;
+                  description = ''
+                    Install the Hyprland plugin package and an example
+                    plugin-load snippet at
+                    /etc/xdg/hyprland/digital-wellbeing.conf. Defaults to
+                    false because the plugin is session-specific and must
+                    be built against the exact Hyprland version in use;
+                    the snippet only loads the plugin, so load it from
+                    your Hyprland config with a `source =` directive (or
+                    `hyprctl plugin load` with the same path).
+                  '';
+                };
+
+                package = mkOption {
+                  type = types.package;
+                  default = packages.${pkgs.stdenv.hostPlatform.system}.wellbeing-hyprland-plugin;
+                  description = "Hyprland plugin package to install when hyprland.enable is true.";
+                };
+              };
             };
           };
 
           config = mkIf cfg.enable (
             let
+              # Chromium unpacked-extension ID for a directory path: first
+              # 16 bytes of sha256(path string), each nibble mapped
+              # 0-9a-f to a-p. Validated against Python hashlib and the ID
+              # Brave reports for /tmp/wellbeing-brave-test/extension.
+              unpackedExtensionId =
+                path:
+                let
+                  nibbleToLetter = {
+                    "0" = "a";
+                    "1" = "b";
+                    "2" = "c";
+                    "3" = "d";
+                    "4" = "e";
+                    "5" = "f";
+                    "6" = "g";
+                    "7" = "h";
+                    "8" = "i";
+                    "9" = "j";
+                    "a" = "k";
+                    "b" = "l";
+                    "c" = "m";
+                    "d" = "n";
+                    "e" = "o";
+                    "f" = "p";
+                  };
+                  hex = builtins.substring 0 32 (builtins.hashString "sha256" path);
+                in
+                builtins.concatStringsSep "" (
+                  map (c: nibbleToLetter.${c}) (map (i: builtins.substring i 1 hex) (builtins.genList (x: x) 32))
+                );
+
+              bridgeExtensionDir = "${cfg.bridge.package}/share/wellbeing/extension/chromium";
+              bridgeExtensionId = unpackedExtensionId bridgeExtensionDir;
+
+              chromeBridgeManifest = builtins.toJSON {
+                name = "com.wellbeing.bridge";
+                description = "Digital Wellbeing domain bridge";
+                path = "${cfg.bridge.package}/bin/wellbeing-bridge";
+                type = "stdio";
+                allowed_origins = [ "chrome-extension://${bridgeExtensionId}/" ];
+              };
+
+              firefoxBridgeManifest = builtins.toJSON {
+                name = "com.wellbeing.bridge";
+                description = "Digital Wellbeing domain bridge";
+                path = "${cfg.bridge.package}/bin/wellbeing-bridge";
+                type = "stdio";
+                allowed_extensions = [ "wellbeing-bridge@digital-wellbeing.khallaf.uk" ];
+              };
+
+              hyprlandConfPackage = pkgs.runCommand "wellbeing-hyprland-conf" { } ''
+                mkdir -p $out
+                substitute "${./deploy/hyprland/wellbeing-hyprland-plugin.conf.example}" \
+                  $out/digital-wellbeing.conf \
+                  --replace-fail "/usr/lib/hyprland-plugins/libwellbeing-hyprland-plugin.so" "${cfg.hyprland.package}/lib/libwellbeing-hyprland-plugin.so"
+              '';
+
               dbusPackage = pkgs.runCommand "wellbeing-dbus-files" { } ''
                 mkdir -p $out/share/dbus-1/system.d $out/share/dbus-1/system-services
                 cp "${cfg.dbusPolicyDir}/org.wellbeing.v1.Controller.conf" $out/share/dbus-1/system.d/
@@ -460,7 +660,36 @@
                 };
               };
 
-              environment.systemPackages = [ cfg.package ];
+              environment.systemPackages = [
+                cfg.package
+              ]
+              ++ lib.optionals cfg.gui.enable [ cfg.gui.package ]
+              ++ lib.optionals cfg.bridge.enable [ cfg.bridge.package ]
+              ++ lib.optionals cfg.hyprland.enable [ cfg.hyprland.package ];
+
+              environment.etc = mkMerge [
+                (mkIf cfg.bridge.enable {
+                  # Native Brave on Linux reads the Chrome system directory:
+                  # brave-core (app/brave_main_delegate.cc) overrides
+                  # DIR_NATIVE_MESSAGING to
+                  # /etc/opt/chrome/native-messaging-hosts on Linux, so the
+                  # Chrome manifest below covers Brave as well. Flatpak
+                  # Brave does not see host /etc manifests; that needs a
+                  # per-user Flatpak manifest instead.
+                  "opt/chrome/native-messaging-hosts/com.wellbeing.bridge.json".text = chromeBridgeManifest;
+                  "chromium/native-messaging-hosts/com.wellbeing.bridge.json".text = chromeBridgeManifest;
+                  "firefox/native-messaging-hosts/com.wellbeing.bridge.json".text = firefoxBridgeManifest;
+                })
+                (mkIf cfg.hyprland.enable {
+                  "xdg/hyprland/digital-wellbeing.conf".source = "${hyprlandConfPackage}/digital-wellbeing.conf";
+                })
+              ];
+
+              # Nixpkgs Firefox reads native manifests from the wrapper's
+              # MOZ_SYSTEM_DIR/native-messaging-hosts, populated from the
+              # lib/mozilla/native-messaging-hosts shipped by each package
+              # listed here; /etc/firefox above covers other builds.
+              programs.firefox.nativeMessagingHosts.packages = mkIf cfg.bridge.enable [ cfg.bridge.package ];
             }
           );
         };
