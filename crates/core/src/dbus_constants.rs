@@ -52,6 +52,10 @@ pub const GET_BLOCKED_APPS_FOR_USER_METHOD: &str = "GetBlockedAppsForUser";
 /// Registers the compositor bridge so the daemon can push block state.
 pub const REGISTER_BRIDGE_METHOD: &str = "RegisterBridge";
 
+/// Returns the bridge's currently focused domain as a `(usu)` struct,
+/// mirroring the plugin's `GetFocusState` probe.
+pub const GET_CURRENT_DOMAIN_METHOD: &str = "GetCurrentDomain";
+
 /// Returns policies for the calling user.
 pub const LIST_POLICIES_METHOD: &str = "ListPolicies";
 
@@ -296,6 +300,7 @@ mod tests {
     #[test]
     fn bridge_contract_constants_match_roadmap() {
         assert_eq!(BRIDGE_INTERFACE, "org.wellbeing.v1.Bridge");
+        assert_eq!(GET_CURRENT_DOMAIN_METHOD, "GetCurrentDomain");
         assert_eq!(DOMAIN_EVENT_SIGNAL, "DomainEvent");
         assert_eq!(DOMAIN_EVENT_STRUCT_SIGNATURE, "(usu)");
         assert_eq!(DOMAIN_EVENT_TAG_FOCUS, 0);

@@ -27,6 +27,7 @@ use wellbeing_core::{
 use wellbeing_daemon::{
     bus_resolution::{self, BusMode, DaemonMode},
     categorization::data::CategorizationRepo,
+    dbus::BridgeRegistry,
     dbus::DaemonInterface,
     dbus::DaemonInterfaceConfig,
     policy::data::PolicyRepo,
@@ -112,6 +113,9 @@ async fn main() -> Result<()> {
 
     let blocked_apps = Arc::new(RwLock::new(HashMap::new()));
     let blocked_domains = Arc::new(RwLock::new(HashMap::new()));
+    // One bridge registry shared by the enforcer (tick probes) and
+    // every D-Bus interface instance (registrations).
+    let bridge_registry = Arc::new(RwLock::new(BridgeRegistry::new()));
 
     let shutdown_token = CancellationToken::new();
 
@@ -122,6 +126,7 @@ async fn main() -> Result<()> {
         signal_tx.clone(),
         blocked_apps.clone(),
         blocked_domains.clone(),
+        bridge_registry.clone(),
     );
 
     // Clone handles BEFORE moving enforcer into the actor task
@@ -157,6 +162,7 @@ async fn main() -> Result<()> {
     let recovery_policy_tx = policy_tx.clone();
     let recovery_blocked_apps = blocked_apps.clone();
     let recovery_blocked_domains = blocked_domains.clone();
+    let recovery_bridge_registry = bridge_registry.clone();
 
     let policy_repo = PolicyRepo::new(pool.clone());
     let categorization_repo = CategorizationRepo::new(pool.clone());
@@ -169,6 +175,7 @@ async fn main() -> Result<()> {
         categorization_repo,
         reports_repo,
         registry: platform.registry(),
+        bridge_registry,
         event_tx: platform.event_tx(),
         blocked_apps,
         blocked_domains,
@@ -199,6 +206,7 @@ async fn main() -> Result<()> {
         recovery_policy_tx,
         recovery_blocked_apps,
         recovery_blocked_domains,
+        recovery_bridge_registry,
         serving_state.clone(),
         shutdown_token.clone(),
     );

@@ -6,4 +6,4 @@ pub mod domain;
 mod methods;
 mod signals;
 
-pub use controller::{DaemonInterface, DaemonInterfaceConfig};
+pub use controller::{BridgeRegistry, DaemonInterface, DaemonInterfaceConfig};

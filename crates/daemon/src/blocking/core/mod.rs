@@ -29,7 +29,8 @@ use tracing::{debug, error, info};
 use wellbeing_core::*;
 
 use super::data::BlockingRepo;
-use crate::platform::linux::ManagerClient;
+use crate::dbus::BridgeRegistry;
+use crate::platform::linux::{BridgeManagerProxy, BridgeProbeClient, ManagerClient, ProbeOutcome};
 use crate::platform::{Platform, PlatformEvent, PowerEventKind};
 use crate::policy::Policy;
 use crate::policy::data::PolicyRepo;
@@ -54,6 +55,15 @@ pub enum InternalEvent {
     /// while it was down), so the actor clears it; the next tick then
     /// probes the new instance via `GetFocusState`.
     PluginRegistered { uid: Uid },
+    /// A bridge (re-)registered for the given user. Tracked domain
+    /// from any previous bridge instance is stale (the focused tab
+    /// may have changed while it was down), so the actor flushes and
+    /// clears it; the next tick then probes the new instance via
+    /// `GetCurrentDomain`. The blocked-domain map is left intact,
+    /// mirroring `forget_focus`: a still-blocked domain is not
+    /// re-pushed to the new bridge (emission is transition-only)
+    /// until the next evaluation transition or navigation.
+    BridgeRegistered { uid: Uid },
 }
 
 /// In-memory focused-domain tracking for one uid (bridge events only;
@@ -62,6 +72,30 @@ pub enum InternalEvent {
 pub(crate) struct CurrentDomain {
     pub(crate) domain: DomainPattern,
     pub(crate) start_millis: i64,
+    /// When this domain was last confirmed (focus receipt or a
+    /// successful probe), in clock millis. The tick flush restarts
+    /// only `start_millis`; this field drives the probe age bound.
+    pub(crate) confirmed_millis: i64,
+}
+
+/// Probe every snapshotted bridge in parallel (probe futures own
+/// their clients, so no actor borrow is held across the round-trips),
+/// returning outcomes sorted by uid for sequential application.
+async fn probe_domain_ticks(probes: Vec<DomainTickProbe>) -> Vec<(DomainTickProbe, ProbeOutcome)> {
+    let mut futures: FuturesUnordered<_> = probes
+        .into_iter()
+        .map(|probe| async move {
+            let client = BridgeProbeClient::new(probe.uid, probe.proxy.clone());
+            let outcome = client.current_domain().await;
+            (probe, outcome)
+        })
+        .collect();
+    let mut outcomes = Vec::new();
+    while let Some(outcome) = futures.next().await {
+        outcomes.push(outcome);
+    }
+    outcomes.sort_by_key(|(probe, _)| probe.uid.0);
+    outcomes
 }
 
 /// Schedule coordinates for one evaluation instant. Schedule
@@ -114,6 +148,77 @@ struct TrackedFocus {
 /// for the ticks in between.
 const TRACKED_FOCUS_MAX_AGE_MS: i64 = 5 * 60_000;
 
+/// Maximum age of a tracked domain the minute tick trusts without a
+/// bridge probe. Bounds staleness from a silently dead bridge to
+/// this window, mirroring [`TRACKED_FOCUS_MAX_AGE_MS`].
+const TRACKED_DOMAIN_MAX_AGE_MS: i64 = 5 * 60_000;
+
+/// Action the domain tick applies for one uid after checking tracked
+/// age, the probe answer, and the bridge generation. Pure decision;
+/// [`EnforcerActor::apply_domain_tick_outcome`] executes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TickAction {
+    /// Tracked domain is fresh: flush elapsed, restart at tick time
+    /// (confirmation unchanged), evaluate. No probe was needed.
+    EvaluateTracked,
+    /// Probe confirms the tracked domain: flush elapsed, restart,
+    /// refresh confirmation to now, evaluate.
+    ConfirmTracked,
+    /// Probe reports a different (or first) domain: flush any old
+    /// elapsed, seed the new domain at tick time, evaluate it.
+    SeedDomain(DomainPattern),
+    /// Probe reports no focused tab: flush + forget, clearing any
+    /// blocked entry (unfocus semantics).
+    ForgetUnfocused,
+    /// Probe unreachable for the captured instance: unregister that
+    /// instance only, then flush + forget the tracked domain.
+    UnregisterAndForget,
+    /// The bridge re-registered during the probe: discard the stale
+    /// outcome entirely; the next tick probes the live instance.
+    DiscardStaleGeneration,
+}
+
+/// Decide the tick action for one uid. Fresh tracked entries never
+/// consult the probe result or generation; every probed outcome
+/// requires the captured generation to still be current.
+pub(crate) fn domain_tick_decision(
+    age_ms: i64,
+    tracked: Option<&DomainPattern>,
+    probe: ProbeOutcome,
+    generation_ok: bool,
+) -> TickAction {
+    if tracked.is_some() && age_ms <= TRACKED_DOMAIN_MAX_AGE_MS {
+        return TickAction::EvaluateTracked;
+    }
+    if !generation_ok {
+        return TickAction::DiscardStaleGeneration;
+    }
+    match (tracked, probe) {
+        (Some(tracked_domain), ProbeOutcome::Domain(probed)) if probed == *tracked_domain => {
+            TickAction::ConfirmTracked
+        }
+        (_, ProbeOutcome::Domain(probed)) => TickAction::SeedDomain(probed),
+        (_, ProbeOutcome::Unfocused) => TickAction::ForgetUnfocused,
+        (_, ProbeOutcome::Unreachable) => TickAction::UnregisterAndForget,
+    }
+}
+
+/// Per-uid tick snapshot captured before probing: the tracked entry
+/// (if any) and the bridge generation the probe was sent to.
+pub(crate) struct DomainTickSnapshot {
+    pub(crate) tracked: Option<CurrentDomain>,
+    pub(crate) instance_id: Option<PluginInstanceId>,
+}
+
+/// A uid awaiting a bridge probe, with everything needed to run it
+/// without holding the registry lock across the D-Bus call.
+struct DomainTickProbe {
+    uid: Uid,
+    tracked: Option<CurrentDomain>,
+    instance_id: PluginInstanceId,
+    proxy: BridgeManagerProxy<'static>,
+}
+
 pub struct EnforcerActor<P: Platform, C: Clock> {
     pub(crate) blocking_repo: BlockingRepo,
     pub(crate) policy_repo: PolicyRepo,
@@ -125,6 +230,9 @@ pub struct EnforcerActor<P: Platform, C: Clock> {
         Arc<tokio::sync::RwLock<HashMap<Uid, HashMap<DomainPattern, BlockedDomainEntry>>>>,
     /// Currently focused domain per uid, with its focus start (clock millis).
     pub(crate) current_domains: HashMap<Uid, CurrentDomain>,
+    /// Bridge registry shared with the D-Bus interface, so the minute
+    /// tick can probe bridges for `GetCurrentDomain` answers.
+    pub(crate) bridge_registry: Arc<tokio::sync::RwLock<BridgeRegistry>>,
     platform: Arc<P>,
     pub(crate) clock: C,
     signal_tx: mpsc::Sender<DaemonSignal>,
@@ -169,6 +277,7 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
         blocked_domains: Arc<
             tokio::sync::RwLock<HashMap<Uid, HashMap<DomainPattern, BlockedDomainEntry>>>,
         >,
+        bridge_registry: Arc<tokio::sync::RwLock<BridgeRegistry>>,
     ) -> (Self, mpsc::Receiver<InternalEvent>) {
         let (internal_tx, internal_rx) = mpsc::channel::<InternalEvent>(32);
 
@@ -180,6 +289,7 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
                 blocked_apps,
                 blocked_domains,
                 current_domains: HashMap::new(),
+                bridge_registry,
                 clock,
                 signal_tx,
                 event_buffer: EventBuffer::default(),
@@ -344,6 +454,11 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
             }
             InternalEvent::PluginRegistered { uid } => {
                 self.forget_focus(uid).await;
+            }
+            InternalEvent::BridgeRegistered { uid } => {
+                // Flush + forget the stale tracked domain; the
+                // blocked map stays intact (see the variant doc).
+                self.stop_domain_accrual(uid).await;
             }
         }
     }
@@ -915,20 +1030,225 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
         Ok(targets)
     }
 
-    /// Minute-tick domain pass: flush open elapsed, then re-evaluate each
-    /// currently focused domain (catches TimeLimit expiry while browsing).
+    /// Flush one uid's open elapsed (single-item batch), then restart
+    /// its tracking start at `now`; when `confirm` is set, also
+    /// refresh `confirmed_millis` (a successful probe answer). Returns
+    /// the tracked domain, if any.
+    async fn flush_restart_current_domain(
+        &mut self,
+        uid: Uid,
+        now: chrono::DateTime<chrono::Utc>,
+        confirm: bool,
+    ) -> anyhow::Result<Option<DomainPattern>> {
+        let Some(current) = self.current_domains.get(&uid).cloned() else {
+            return Ok(None);
+        };
+        let elapsed = now.timestamp_millis() - current.start_millis;
+        if elapsed > 0 {
+            let item = ClosedDomainItem {
+                date: now.format("%Y-%m-%d").to_string(),
+                uid,
+                domain: current.domain.as_str().to_string(),
+                delta_ms: elapsed,
+            };
+            self.blocking_repo
+                .batch_upsert_closed_domains(&[item])
+                .await?;
+        }
+        if let Some(entry) = self.current_domains.get_mut(&uid) {
+            entry.start_millis = now.timestamp_millis();
+            if confirm {
+                entry.confirmed_millis = now.timestamp_millis();
+            }
+        }
+        Ok(Some(current.domain))
+    }
+
+    async fn flush_restart_evaluate(
+        &mut self,
+        uid: Uid,
+        now: chrono::DateTime<chrono::Utc>,
+        confirm: bool,
+    ) -> anyhow::Result<()> {
+        let Some(domain) = self.flush_restart_current_domain(uid, now, confirm).await? else {
+            return Ok(());
+        };
+        self.apply_domain_evaluation(uid, &domain, now).await
+    }
+
+    /// Seed tracking from a probe answer: flush any old domain's
+    /// elapsed, start the probed domain at `now`, evaluate it.
+    async fn seed_domain_from_probe(
+        &mut self,
+        uid: Uid,
+        domain: DomainPattern,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> anyhow::Result<()> {
+        self.flush_current_domain(uid, now).await?;
+        self.current_domains.insert(
+            uid,
+            CurrentDomain {
+                domain: domain.clone(),
+                start_millis: now.timestamp_millis(),
+                confirmed_millis: now.timestamp_millis(),
+            },
+        );
+        self.apply_domain_evaluation(uid, &domain, now).await
+    }
+
+    /// Whether the bridge instance captured at snapshot time is still
+    /// the registered instance for `uid`.
+    async fn domain_generation_current(&self, uid: Uid, instance_id: &PluginInstanceId) -> bool {
+        let guard = self.bridge_registry.read().await;
+        guard.instance_for_uid(uid).as_ref() == Some(instance_id)
+    }
+
+    /// Decide the action for one tick outcome: generation-check the
+    /// captured instance before any probed outcome is applied. `None`
+    /// outcomes (no probe was taken) always evaluate the tracked entry.
+    async fn tick_action_for_outcome(
+        &self,
+        uid: Uid,
+        snapshot: &DomainTickSnapshot,
+        outcome: Option<ProbeOutcome>,
+        now_millis: i64,
+    ) -> TickAction {
+        let Some(probe) = outcome else {
+            return TickAction::EvaluateTracked;
+        };
+        let generation_ok = match &snapshot.instance_id {
+            Some(instance_id) => self.domain_generation_current(uid, instance_id).await,
+            None => true,
+        };
+        let age_ms = snapshot
+            .tracked
+            .as_ref()
+            .map_or(i64::MAX, |t| now_millis - t.confirmed_millis);
+        domain_tick_decision(
+            age_ms,
+            snapshot.tracked.as_ref().map(|t| &t.domain),
+            probe,
+            generation_ok,
+        )
+    }
+
+    /// Apply one uid's tick outcome sequentially (`&mut self`),
+    /// mirroring `evaluate_single_uid` for the app pass.
+    async fn apply_domain_tick_outcome(
+        &mut self,
+        uid: Uid,
+        snapshot: DomainTickSnapshot,
+        outcome: Option<ProbeOutcome>,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> anyhow::Result<()> {
+        let action = self
+            .tick_action_for_outcome(uid, &snapshot, outcome, now.timestamp_millis())
+            .await;
+        match action {
+            TickAction::EvaluateTracked => self.flush_restart_evaluate(uid, now, false).await,
+            TickAction::ConfirmTracked => self.flush_restart_evaluate(uid, now, true).await,
+            TickAction::SeedDomain(domain) => self.seed_domain_from_probe(uid, domain, now).await,
+            TickAction::ForgetUnfocused => {
+                self.handle_domain_unfocus(uid).await;
+                Ok(())
+            }
+            TickAction::UnregisterAndForget => {
+                if let Some(instance_id) = &snapshot.instance_id {
+                    self.bridge_registry.write().await.unregister(instance_id);
+                }
+                self.stop_domain_accrual(uid).await;
+                Ok(())
+            }
+            TickAction::DiscardStaleGeneration => Ok(()),
+        }
+    }
+
+    /// Uids the domain tick must visit: registered bridges union
+    /// tracked domains, sorted for deterministic application.
+    async fn domain_tick_uids(&self) -> Vec<Uid> {
+        let mut uids = self.bridge_registry.read().await.registered_uids();
+        for uid in self.current_domains.keys() {
+            if !uids.contains(uid) {
+                uids.push(*uid);
+            }
+        }
+        uids.sort_by_key(|uid| uid.0);
+        uids.dedup();
+        uids
+    }
+
+    /// Probe snapshot for `uid` from its captured generation, or
+    /// `None` when no bridge is registered for it.
+    async fn domain_probe_for(
+        &self,
+        uid: Uid,
+        tracked: &Option<CurrentDomain>,
+    ) -> Option<DomainTickProbe> {
+        let entry = {
+            let guard = self.bridge_registry.read().await;
+            guard.domain_proxy_for_uid(uid)
+        };
+        let (instance_id, proxy) = entry?;
+        Some(DomainTickProbe {
+            uid,
+            tracked: tracked.clone(),
+            instance_id,
+            proxy,
+        })
+    }
+
+    /// Split tick uids into fresh-tracked entries (evaluate without a
+    /// probe; a stale entry with no bridge keeps the fail-open
+    /// evaluate path) and uids needing a probe.
+    async fn snapshot_domain_ticks(
+        &self,
+        now_millis: i64,
+    ) -> (Vec<(Uid, DomainPattern)>, Vec<DomainTickProbe>) {
+        let mut fresh_targets = Vec::new();
+        let mut probes = Vec::new();
+        for uid in self.domain_tick_uids().await {
+            let tracked = self.current_domains.get(&uid).cloned();
+            match tracked {
+                Some(tracked)
+                    if now_millis - tracked.confirmed_millis <= TRACKED_DOMAIN_MAX_AGE_MS =>
+                {
+                    fresh_targets.push((uid, tracked.domain));
+                }
+                tracked => match self.domain_probe_for(uid, &tracked).await {
+                    Some(probe) => probes.push(probe),
+                    None => {
+                        if let Some(tracked) = tracked {
+                            fresh_targets.push((uid, tracked.domain));
+                        }
+                    }
+                },
+            }
+        }
+        (fresh_targets, probes)
+    }
+
+    /// Minute-tick domain pass: batch-flush open elapsed for all
+    /// tracked domains (G2 behavior, confirmed timestamps untouched),
+    /// probe stale/untracked uids in parallel, apply outcomes
+    /// sequentially, then evaluate fresh tracked domains. Catches
+    /// TimeLimit expiry and silently changed/dead bridges.
     async fn evaluate_domains_and_enforce(
         &mut self,
         now: chrono::DateTime<chrono::Utc>,
     ) -> anyhow::Result<()> {
-        let targets = self.flush_all_current_domains(now).await?;
-        // Parallel per-uid evaluation, mirroring the app tick pass.
-        let mut futures: FuturesUnordered<_> = targets
-            .iter()
-            .map(|(uid, domain)| self.apply_domain_evaluation(*uid, domain, now))
-            .collect();
-        while let Some(result) = futures.next().await {
-            result?;
+        self.flush_all_current_domains(now).await?;
+        let (fresh_targets, probes) = self.snapshot_domain_ticks(now.timestamp_millis()).await;
+        let outcomes = probe_domain_ticks(probes).await;
+        for (probe, outcome) in outcomes {
+            let snapshot = DomainTickSnapshot {
+                tracked: probe.tracked,
+                instance_id: Some(probe.instance_id),
+            };
+            self.apply_domain_tick_outcome(probe.uid, snapshot, Some(outcome), now)
+                .await?;
+        }
+        for (uid, domain) in &fresh_targets {
+            self.apply_domain_evaluation(*uid, domain, now).await?;
         }
         Ok(())
     }

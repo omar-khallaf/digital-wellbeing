@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 use wellbeing_core::dbus_constants::{DAEMON_BUS_NAME, DAEMON_OBJECT_PATH};
 use wellbeing_daemon::{
-    blocking::InternalEvent, bus_resolution::BusMode, dbus::DaemonInterface,
+    blocking::InternalEvent, bus_resolution::BusMode, dbus::BridgeRegistry, dbus::DaemonInterface,
     dbus::DaemonInterfaceConfig, dbus::domain::BlockedAppsMap, dbus::domain::BlockedDomainsMap,
     platform::PlatformEvent, platform::linux::PluginRegistry, store::DbPool,
 };
@@ -43,6 +43,7 @@ pub(crate) fn spawn(
     recovery_policy_tx: tokio::sync::mpsc::Sender<InternalEvent>,
     recovery_blocked_apps: BlockedAppsMap,
     recovery_blocked_domains: BlockedDomainsMap,
+    recovery_bridge_registry: Arc<RwLock<BridgeRegistry>>,
     serving_state: Arc<RwLock<Option<(zbus::Connection, String)>>>,
     shutdown_token: CancellationToken,
 ) -> tokio::task::JoinHandle<()> {
@@ -55,6 +56,7 @@ pub(crate) fn spawn(
             recovery_policy_tx,
             recovery_blocked_apps,
             recovery_blocked_domains,
+            recovery_bridge_registry,
             serving_state,
             shutdown_token,
         )
@@ -71,6 +73,7 @@ async fn run(
     recovery_policy_tx: tokio::sync::mpsc::Sender<InternalEvent>,
     recovery_blocked_apps: BlockedAppsMap,
     recovery_blocked_domains: BlockedDomainsMap,
+    recovery_bridge_registry: Arc<RwLock<BridgeRegistry>>,
     serving_state: Arc<RwLock<Option<(zbus::Connection, String)>>>,
     shutdown_token: CancellationToken,
 ) {
@@ -120,6 +123,7 @@ async fn run(
                                         &recovery_policy_tx,
                                         &recovery_blocked_apps,
                                         &recovery_blocked_domains,
+                                        &recovery_bridge_registry,
                                         &shutdown_token,
                                     ).await;
                                 }
@@ -157,6 +161,7 @@ async fn attempt_recovery(
     recovery_policy_tx: &tokio::sync::mpsc::Sender<InternalEvent>,
     recovery_blocked_apps: &BlockedAppsMap,
     recovery_blocked_domains: &BlockedDomainsMap,
+    recovery_bridge_registry: &Arc<RwLock<BridgeRegistry>>,
     shutdown_token: &CancellationToken,
 ) {
     let current_name = serving_state
@@ -201,6 +206,7 @@ async fn attempt_recovery(
             ),
             reports_repo: wellbeing_daemon::reports::data::ReportsRepo::new(recovery_pool.clone()),
             registry: recovery_registry.clone(),
+            bridge_registry: recovery_bridge_registry.clone(),
             event_tx: recovery_event_tx.clone(),
             blocked_apps: recovery_blocked_apps.clone(),
             blocked_domains: recovery_blocked_domains.clone(),

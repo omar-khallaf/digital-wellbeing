@@ -7,9 +7,14 @@
 use tracing::{debug, warn};
 use wellbeing_core::{
     DomainPattern, Uid,
-    dbus_constants::{DOMAIN_EVENT_TAG_BLOCK, DOMAIN_EVENT_TAG_FOCUS, DOMAIN_EVENT_TAG_UNFOCUS},
+    dbus_constants::{
+        DOMAIN_EVENT_FIELD_DOMAIN, DOMAIN_EVENT_FIELD_TAB_ID, DOMAIN_EVENT_FIELD_TAG,
+        DOMAIN_EVENT_STRUCT_FIELD_COUNT, DOMAIN_EVENT_TAG_BLOCK, DOMAIN_EVENT_TAG_FOCUS,
+        DOMAIN_EVENT_TAG_UNFOCUS,
+    },
 };
 use zbus::proxy;
+use zvariant::OwnedValue;
 
 use crate::platform::PlatformEvent;
 
@@ -25,6 +30,11 @@ use crate::platform::PlatformEvent;
 pub trait BridgeManager {
     #[zbus(signal)]
     fn domain_event(&self, tag: u32, domain: String, tab_id: u32) -> zbus::Result<()>;
+
+    /// Method returning the current focused domain in the same `(usu)`
+    /// struct format as the `DomainEvent` signal. The client should use
+    /// [`parse_domain_event_payload`] to decode the value.
+    fn get_current_domain(&self) -> zbus::Result<OwnedValue>;
 }
 
 /// Parse one `DomainEvent` payload into a [`PlatformEvent`].
@@ -54,6 +64,92 @@ pub fn parse_domain_event(tag: u32, domain: &str, tab_id: u32, uid: Uid) -> Opti
             None
         }
     }
+}
+
+/// Three-state answer of a `GetCurrentDomain` probe. Unlike the plugin
+/// path (where Unfocus is a normal parse result), the domain tick must
+/// distinguish "no tab focused" from "bridge unreachable".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProbeOutcome {
+    Domain(DomainPattern),
+    Unfocused,
+    Unreachable,
+}
+
+/// Client wrapper querying one bridge's current domain via
+/// `GetCurrentDomain`; mirror of `ManagerClient::current_focus`.
+pub struct BridgeProbeClient {
+    uid: Uid,
+    proxy: BridgeManagerProxy<'static>,
+}
+
+impl BridgeProbeClient {
+    pub fn new(uid: Uid, proxy: BridgeManagerProxy<'static>) -> Self {
+        Self { uid, proxy }
+    }
+
+    pub async fn current_domain(&self) -> ProbeOutcome {
+        let val = match self.proxy.get_current_domain().await {
+            Ok(v) => v,
+            Err(e) => {
+                warn!(uid = ?self.uid, error = %e, "BridgeProbeClient::current_domain: D-Bus call failed");
+                return ProbeOutcome::Unreachable;
+            }
+        };
+        match parse_domain_event_payload(val, self.uid) {
+            Some(PlatformEvent::DomainFocus { domain, .. }) => ProbeOutcome::Domain(domain),
+            Some(PlatformEvent::DomainUnfocus { .. }) => ProbeOutcome::Unfocused,
+            other => {
+                warn!(uid = ?self.uid, event = ?other, "BridgeProbeClient::current_domain: unparsable probe reply");
+                ProbeOutcome::Unreachable
+            }
+        }
+    }
+}
+
+fn payload_u32(fields: &[zvariant::Value<'_>], index: usize, name: &str, uid: Uid) -> Option<u32> {
+    match &fields[index] {
+        zvariant::Value::U32(v) => Some(*v),
+        other => {
+            warn!(?uid, field = name, value_debug = ?other, "parse_domain_event_payload: expected u32 field");
+            None
+        }
+    }
+}
+
+fn payload_str<'a>(fields: &'a [zvariant::Value<'_>], index: usize, uid: Uid) -> Option<&'a str> {
+    match &fields[index] {
+        zvariant::Value::Str(s) => Some(s.as_str()),
+        other => {
+            warn!(?uid, field = "domain", value_debug = ?other, "parse_domain_event_payload: expected string field");
+            None
+        }
+    }
+}
+
+/// Parse a `GetCurrentDomain` reply payload into a [`PlatformEvent`],
+/// mirroring `parse_event_payload` for the plugin. The payload is a
+/// `(usu)` struct, optionally wrapped in an outer Variant; tag
+/// semantics are delegated to [`parse_domain_event`]. Malformed input
+/// yields `None` with a warning.
+pub fn parse_domain_event_payload(val: OwnedValue, uid: Uid) -> Option<PlatformEvent> {
+    use zvariant::Value;
+    let v: Value = val.into();
+    let v = match v {
+        Value::Value(boxed) => *boxed,
+        other => other,
+    };
+    let fields = match &v {
+        Value::Structure(s) if s.fields().len() >= DOMAIN_EVENT_STRUCT_FIELD_COUNT => s.fields(),
+        other => {
+            warn!(?uid, value_debug = ?other, "parse_domain_event_payload: expected struct — got unexpected Value shape");
+            return None;
+        }
+    };
+    let tag = payload_u32(fields, DOMAIN_EVENT_FIELD_TAG, "tag", uid)?;
+    let domain = payload_str(fields, DOMAIN_EVENT_FIELD_DOMAIN, uid)?;
+    let tab_id = payload_u32(fields, DOMAIN_EVENT_FIELD_TAB_ID, "tab_id", uid)?;
+    parse_domain_event(tag, domain, tab_id, uid)
 }
 
 #[cfg(test)]
@@ -97,5 +193,60 @@ mod tests {
         // Given Block (daemon-owned) and unknown tags, Then both are None.
         assert!(parse_domain_event(2, "example.com", 3, Uid(1000)).is_none());
         assert!(parse_domain_event(99, "example.com", 3, Uid(1000)).is_none());
+    }
+
+    fn domain_payload(tag: u32, domain: &str, tab_id: u32) -> OwnedValue {
+        let value = zvariant::Value::Structure(zvariant::Structure::from((tag, domain, tab_id)));
+        OwnedValue::try_from(value).expect("struct payload")
+    }
+
+    fn variant_domain_payload(tag: u32, domain: &str, tab_id: u32) -> OwnedValue {
+        let inner = zvariant::Value::Structure(zvariant::Structure::from((tag, domain, tab_id)));
+        OwnedValue::try_from(zvariant::Value::Value(Box::new(inner))).expect("variant payload")
+    }
+
+    #[test]
+    fn parse_domain_event_payload_focus_and_unfocus() {
+        // Given Focus payloads bare and Variant-wrapped, When parsed,
+        // Then both decode like parse_domain_event.
+        let bare = parse_domain_event_payload(domain_payload(0, "Example.COM", 7), Uid(1000));
+        let wrapped =
+            parse_domain_event_payload(variant_domain_payload(0, "Example.COM", 7), Uid(1000));
+        match (bare, wrapped) {
+            (
+                Some(PlatformEvent::DomainFocus { uid: a, domain: d1 }),
+                Some(PlatformEvent::DomainFocus { uid: b, domain: d2 }),
+            ) => {
+                assert_eq!(a, Uid(1000));
+                assert_eq!(b, Uid(1000));
+                assert_eq!(d1.as_str(), "example.com");
+                assert_eq!(d2.as_str(), "example.com");
+            }
+            other => panic!("expected two DomainFocus events, got {other:?}"),
+        }
+
+        // Given an Unfocus payload, Then uid alone drives the event.
+        let event = parse_domain_event_payload(domain_payload(1, "", 0), Uid(1000));
+        assert!(matches!(
+            event,
+            Some(PlatformEvent::DomainUnfocus { uid: Uid(1000) })
+        ));
+    }
+
+    #[test]
+    fn parse_domain_event_payload_malformed_is_none() {
+        // Given a bad tag, an invalid domain, a wrong shape, and a
+        // wrong field type, When parsed, Then each yields None.
+        assert!(
+            parse_domain_event_payload(domain_payload(99, "example.com", 7), Uid(1000)).is_none()
+        );
+        assert!(
+            parse_domain_event_payload(domain_payload(0, "bad/domain", 7), Uid(1000)).is_none()
+        );
+        let scalar = OwnedValue::try_from(zvariant::Value::U32(3)).expect("scalar payload");
+        assert!(parse_domain_event_payload(scalar, Uid(1000)).is_none());
+        let wrong = zvariant::Value::Structure(zvariant::Structure::from((0u32, 5u32, 7u32)));
+        let wrong = OwnedValue::try_from(wrong).expect("wrong-type payload");
+        assert!(parse_domain_event_payload(wrong, Uid(1000)).is_none());
     }
 }

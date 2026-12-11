@@ -11,7 +11,9 @@ use futures::StreamExt;
 use crate::blocking::InternalEvent;
 use crate::categorization::data::CategorizationRepo;
 use crate::platform::PlatformEvent;
-use crate::platform::linux::{BridgeManagerProxy, PluginRegistry, parse_domain_event};
+use crate::platform::linux::{
+    BridgeManagerProxy, DomainEventStream, PluginRegistry, parse_domain_event,
+};
 use crate::policy::data::PolicyRepo;
 use crate::reports::data::ReportsRepo;
 
@@ -26,6 +28,7 @@ use super::domain::{BlockedAppsMap, BlockedDomainsMap};
 ///     categorization_repo,
 ///     reports_repo,
 ///     registry,
+///     bridge_registry,
 ///     event_tx: platform.event_tx(),
 ///     blocked_apps,
 ///     blocked_domains,
@@ -38,6 +41,7 @@ pub struct DaemonInterfaceConfig {
     pub categorization_repo: CategorizationRepo,
     pub reports_repo: ReportsRepo,
     pub registry: Arc<RwLock<PluginRegistry>>,
+    pub bridge_registry: Arc<RwLock<BridgeRegistry>>,
     pub event_tx: mpsc::Sender<PlatformEvent>,
     pub blocked_apps: BlockedAppsMap,
     pub blocked_domains: BlockedDomainsMap,
@@ -86,11 +90,42 @@ impl BridgeRegistry {
     }
 
     /// Remove a bridge registration; returns its uid when it was present.
+    /// The uid mapping is removed only when it still points at this
+    /// instance, so cleanup of a replaced instance cannot clobber the
+    /// mapping of a newer bridge for the same uid.
     pub fn unregister(&mut self, instance_id: &PluginInstanceId) -> Option<Uid> {
         let client = self.clients.remove(instance_id)?;
-        self.by_uid.remove(&client.uid);
+        if self.by_uid.get(&client.uid) == Some(instance_id) {
+            self.by_uid.remove(&client.uid);
+        }
         tracing::info!(?client.uid, "bridge unregistered");
         Some(client.uid)
+    }
+
+    /// Return all currently registered UIDs.
+    pub fn registered_uids(&self) -> Vec<Uid> {
+        self.by_uid.keys().copied().collect()
+    }
+
+    /// Instance currently mapped to `uid`, if any. Lets the tick
+    /// generation-check a probe captured against an earlier instance
+    /// without cloning its proxy.
+    pub fn instance_for_uid(&self, uid: Uid) -> Option<PluginInstanceId> {
+        self.by_uid.get(&uid).cloned()
+    }
+
+    /// Clone the [`BridgeManagerProxy`] for a registered uid without
+    /// holding the registry lock across the subsequent D-Bus call,
+    /// together with the instance it belongs to so callers can
+    /// generation-check the answer. Returns `None` if no bridge is
+    /// registered for that uid.
+    pub fn domain_proxy_for_uid(
+        &self,
+        uid: Uid,
+    ) -> Option<(PluginInstanceId, BridgeManagerProxy<'static>)> {
+        let instance_id = self.by_uid.get(&uid)?;
+        let client = self.clients.get(instance_id)?;
+        Some((instance_id.clone(), client.proxy.clone()))
     }
 
     /// Subscribe to a bridge's `DomainEvent` signals, parsed into
@@ -106,31 +141,48 @@ impl BridgeRegistry {
         let uid = client.uid;
         let (tx, rx) = tokio::sync::mpsc::channel::<PlatformEvent>(256);
         handle.spawn(async move {
-            let mut stream = match proxy.receive_domain_event().await {
-                Ok(s) => s,
-                Err(e) => {
-                    tracing::error!("failed to subscribe DomainEvent signal: {e}");
-                    return;
-                }
-            };
-            while let Some(signal) = stream.next().await {
-                match signal.args() {
-                    Ok(args) => {
-                        if let Some(event) =
-                            parse_domain_event(args.tag, &args.domain, args.tab_id, uid)
-                        {
-                            tx.send(event).await.ok();
-                        }
-                    }
-                    Err(e) => {
-                        tracing::warn!(?uid, error = %e, "failed to deserialize DomainEvent args");
-                    }
-                }
-            }
-            tx.send(PlatformEvent::DomainUnfocus { uid }).await.ok();
+            forward_domain_events(proxy.receive_domain_event().await, tx, uid).await;
         });
         Some(rx)
     }
+}
+
+impl Default for BridgeRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Forward one bridge's `DomainEvent` stream into the platform channel.
+/// A subscribe failure synthesizes `DomainUnfocus` exactly like
+/// stream-end, so a bridge that cannot be subscribed still flushes any
+/// tracked domain instead of accruing through a dead subscription.
+async fn forward_domain_events(
+    stream_result: zbus::Result<DomainEventStream>,
+    tx: mpsc::Sender<PlatformEvent>,
+    uid: Uid,
+) {
+    let mut stream = match stream_result {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::error!(?uid, "failed to subscribe DomainEvent signal: {e}");
+            tx.send(PlatformEvent::DomainUnfocus { uid }).await.ok();
+            return;
+        }
+    };
+    while let Some(signal) = stream.next().await {
+        match signal.args() {
+            Ok(args) => {
+                if let Some(event) = parse_domain_event(args.tag, &args.domain, args.tab_id, uid) {
+                    tx.send(event).await.ok();
+                }
+            }
+            Err(e) => {
+                tracing::warn!(?uid, error = %e, "failed to deserialize DomainEvent args");
+            }
+        }
+    }
+    tx.send(PlatformEvent::DomainUnfocus { uid }).await.ok();
 }
 
 /// The main D-Bus interface object, registered on the bus as
@@ -159,6 +211,7 @@ impl DaemonInterface {
             categorization_repo,
             reports_repo,
             registry,
+            bridge_registry,
             event_tx,
             blocked_apps,
             blocked_domains,
@@ -170,7 +223,7 @@ impl DaemonInterface {
             categorization_repo,
             reports_repo,
             registry,
-            bridge_registry: Arc::new(RwLock::new(BridgeRegistry::new())),
+            bridge_registry,
             event_tx,
             blocked_apps,
             blocked_domains,
@@ -197,5 +250,67 @@ mod tests {
 
         assert!(registry.contains_uid(&Uid(1000)));
         assert!(!registry.contains_uid(&Uid(1001)));
+    }
+
+    // Given by_uid points at a newer instance while clients still holds
+    // the older one, When the older instance unregisters, Then the
+    // newer uid mapping survives; unregistering the current instance
+    // removes it.
+    #[tokio::test]
+    async fn unregister_stale_instance_keeps_newer_by_uid_mapping() {
+        use crate::blocking::test_support::{bridge_proxy_at, spawn_private_bus};
+
+        let Some(bus) = spawn_private_bus() else {
+            eprintln!(
+                "skipping unregister_stale_instance_keeps_newer_by_uid_mapping: dbus-daemon not available"
+            );
+            return;
+        };
+        let Some(proxy) = bridge_proxy_at(bus.address()).await else {
+            eprintln!(
+                "skipping unregister_stale_instance_keeps_newer_by_uid_mapping: cannot build bridge proxy"
+            );
+            return;
+        };
+        let uid = Uid(1000);
+        let older = PluginInstanceId::new("bridge-old");
+        let newer = PluginInstanceId::new("bridge-new");
+        let mut registry = BridgeRegistry::new();
+        registry.clients.insert(
+            older.clone(),
+            BridgeClient {
+                uid,
+                proxy: proxy.clone(),
+            },
+        );
+        registry.by_uid.insert(uid, newer.clone());
+
+        assert_eq!(registry.unregister(&older), Some(uid));
+        assert!(registry.contains_uid(&uid));
+        assert!(!registry.clients.contains_key(&older));
+
+        registry
+            .clients
+            .insert(newer.clone(), BridgeClient { uid, proxy });
+        assert_eq!(registry.unregister(&newer), Some(uid));
+        assert!(!registry.contains_uid(&uid));
+    }
+
+    // Given a DomainEvent subscription that fails to establish, When
+    // forwarding runs, Then the first event is a synthesized
+    // DomainUnfocus for the bridge uid.
+    #[tokio::test]
+    async fn subscribe_failure_synthesizes_domain_unfocus() {
+        let (tx, mut rx) = mpsc::channel(1);
+        forward_domain_events(
+            Err(zbus::Error::Failure("subscribe failed".into())),
+            tx,
+            Uid(1000),
+        )
+        .await;
+        assert!(matches!(
+            rx.recv().await,
+            Some(PlatformEvent::DomainUnfocus { uid: Uid(1000) })
+        ));
     }
 }

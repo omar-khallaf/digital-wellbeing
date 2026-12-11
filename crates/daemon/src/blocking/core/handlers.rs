@@ -5,6 +5,11 @@
 //! Unfocus/Idle/LogOut/Locked/Power events); dedup (coalescing consecutive
 //! identical Focus events) is the plugin's responsibility.
 //!
+//! App-level Idle/LogOut/Locked/Power events also stop domain accrual
+//! for the uid (the tracked domain is flushed and forgotten, blocked
+//! entries kept); app Unfocus and Resume do not — after Resume the
+//! minute-tick bridge probe re-seeds domain tracking within one tick.
+//!
 //! On every `Focus`/`Block` event, the event's own payload is used directly
 //! for evaluation instead of re-querying the plugin's `GetFocusState` D-Bus
 //! method. This avoids a timing race where the compositor could switch
@@ -51,16 +56,24 @@ impl<P: crate::platform::Platform, C: wellbeing_core::Clock> EnforcerActor<P, C>
                 self.remember_focus(*uid, app_class, self.clock.now().timestamp_millis())
                     .await;
             }
-            PlatformEvent::Unfocus { uid }
-            | PlatformEvent::Idle { uid }
+            PlatformEvent::Unfocus { uid } => {
+                self.forget_focus(*uid).await;
+            }
+            // Idle/lock-class events also stop domain accrual: the
+            // tracked domain is flushed and forgotten (blocked
+            // entries kept). App Unfocus above does not — a shown
+            // desktop is not a browser unfocus.
+            PlatformEvent::Idle { uid }
             | PlatformEvent::LogOut { uid }
             | PlatformEvent::Locked { uid }
             | PlatformEvent::PowerEvent { uid, .. } => {
                 self.forget_focus(*uid).await;
+                self.stop_domain_accrual(*uid).await;
             }
             // Resume keeps the tracked focus (the pre-idle app is
-            // still focused after unlock); domain events return
-            // earlier and never reach this match.
+            // still focused after unlock) and does not itself restart
+            // domain accrual; the tick probe re-seeds within one tick.
+            // Domain events return earlier and never reach this match.
             PlatformEvent::Resume { .. }
             | PlatformEvent::DomainFocus { .. }
             | PlatformEvent::DomainUnfocus { .. } => {}
@@ -97,6 +110,7 @@ impl<P: crate::platform::Platform, C: wellbeing_core::Clock> EnforcerActor<P, C>
             CurrentDomain {
                 domain: domain.clone(),
                 start_millis: now.timestamp_millis(),
+                confirmed_millis: now.timestamp_millis(),
             },
         );
         if let Err(e) = self.apply_domain_evaluation(uid, &domain, now).await {
@@ -104,9 +118,19 @@ impl<P: crate::platform::Platform, C: wellbeing_core::Clock> EnforcerActor<P, C>
         }
     }
 
+    /// Stop domain accrual for `uid`: flush the tracked domain's
+    /// elapsed usage (entry removal is inside `flush_current_domain`)
+    /// without touching blocked-domain entries. Used by bridge
+    /// (re-)registration and app-level Idle/LogOut/Locked/Power.
+    pub(super) async fn stop_domain_accrual(&mut self, uid: Uid) {
+        if let Err(e) = self.flush_current_domain(uid, self.clock.now()).await {
+            error!(error = %e, ?uid, "stop_domain_accrual: failed to flush domain usage");
+        }
+    }
+
     /// Bridge unfocus: flush elapsed usage, clear tracking, and remove
     /// any blocked entry for the previously focused domain.
-    async fn handle_domain_unfocus(&mut self, uid: Uid) {
+    pub(super) async fn handle_domain_unfocus(&mut self, uid: Uid) {
         let now = self.clock.now();
         let previous = match self.flush_current_domain(uid, now).await {
             Ok(previous) => previous,
@@ -134,14 +158,23 @@ impl<P: crate::platform::Platform, C: wellbeing_core::Clock> EnforcerActor<P, C>
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use chrono::Duration;
+    use tokio::sync::RwLock;
     use wellbeing_core::{
-        AppClass, BlockReason, Category, Clock, DomainPattern, Effect, PolicyInput, TargetType, Uid,
+        AppClass, BlockReason, Category, Clock, DomainPattern, Effect, PluginInstanceId,
+        PolicyInput, TargetType, Uid,
+        dbus_constants::{
+            BRIDGE_INTERFACE, BRIDGE_OBJECT_PATH, DAEMON_BUS_NAME, DAEMON_OBJECT_PATH,
+            DOMAIN_EVENT_SIGNAL,
+        },
     };
 
-    use super::super::InternalEvent;
+    use super::super::{DomainTickSnapshot, InternalEvent, TickAction, domain_tick_decision};
     use crate::blocking::test_support::MockPlatform;
     use crate::platform::PlatformEvent;
+    use crate::platform::linux::ProbeOutcome;
     use crate::signal::DaemonSignal;
     use crate::store::DbPool;
     use crate::store::daos::categories::CategoryDao;
@@ -199,12 +232,16 @@ mod tests {
     }
 
     async fn closed_domain_millis(pool: &DbPool, domain: &str) -> i64 {
+        closed_domain_millis_for(pool, Uid(1000), domain).await
+    }
+
+    async fn closed_domain_millis_for(pool: &DbPool, uid: Uid, domain: &str) -> i64 {
         let conn = pool.client().await.expect("client");
         let mut result = conn
             .query(
                 "SELECT closed_millis FROM daily_usage_by_domain \
-                 WHERE user_id = 1000 AND domain = ?1",
-                (domain,),
+                 WHERE user_id = ?1 AND domain = ?2",
+                (i64::from(uid.0), domain),
             )
             .await
             .expect("query domain usage");
@@ -715,6 +752,553 @@ mod tests {
         assert_eq!(
             app_blocked_transitions(&drain_signals(&mut rx)),
             vec![(Uid(1000), true)]
+        );
+    }
+
+    fn tick_snapshot(
+        actor: &TestActor,
+        uid: Uid,
+        instance_id: Option<PluginInstanceId>,
+    ) -> DomainTickSnapshot {
+        DomainTickSnapshot {
+            tracked: actor.current_domains.get(&uid).cloned(),
+            instance_id,
+        }
+    }
+
+    fn probed_domain(domain: &str) -> ProbeOutcome {
+        ProbeOutcome::Domain(DomainPattern::new(domain).unwrap())
+    }
+
+    fn decision_for(
+        age_ms: i64,
+        tracked: Option<&str>,
+        probe: ProbeOutcome,
+        generation_ok: bool,
+    ) -> TickAction {
+        let owned = tracked.map(|d| DomainPattern::new(d).unwrap());
+        domain_tick_decision(age_ms, owned.as_ref(), probe, generation_ok)
+    }
+
+    /// Register a proxy-only fake bridge instance (for registry-state
+    /// assertions in apply-level tests). False when no private bus is
+    /// available to build a proxy; callers skip with a message.
+    async fn register_proxy_bridge(
+        bridge_registry: &Arc<RwLock<crate::dbus::BridgeRegistry>>,
+        uid: Uid,
+        instance_id: PluginInstanceId,
+    ) -> bool {
+        use crate::blocking::test_support::{bridge_proxy_at, spawn_private_bus};
+        let Some(bus) = spawn_private_bus() else {
+            return false;
+        };
+        let Some(proxy) = bridge_proxy_at(bus.address()).await else {
+            return false;
+        };
+        bridge_registry
+            .write()
+            .await
+            .register(instance_id, uid, proxy);
+        true
+    }
+
+    #[tokio::test]
+    async fn bridge_registered_flushes_and_clears_tracked_domain() {
+        use crate::blocking::test_support::setup;
+        // Given a blocked focused domain.
+        let (_tmp, pool, mut actor, mut rx, blocked_domains) = setup().await;
+        create_domain_policy(&actor, "example.com", Effect::Block, 100, 0).await;
+        actor.handle_event(focus("www.example.com")).await;
+        domain_signals(&mut rx);
+
+        // When 90s pass and the bridge (re-)registers, Then elapsed is
+        // flushed, tracking is empty, and the blocked map is untouched.
+        actor.clock.advance(Duration::seconds(90));
+        actor
+            .handle_internal_event(
+                InternalEvent::BridgeRegistered { uid: Uid(1000) },
+                "test bridge registration",
+            )
+            .await;
+
+        assert_eq!(closed_domain_millis(&pool, "www.example.com").await, 90_000);
+        assert!(actor.current_domains.is_empty());
+        let blocks = blocked_domains.read().await;
+        assert!(blocks.get(&Uid(1000)).is_some_and(|per_user| {
+            per_user.contains_key(&DomainPattern::new("www.example.com").unwrap())
+        }));
+        drop(blocks);
+        assert!(domain_signals(&mut rx).is_empty());
+    }
+
+    async fn assert_app_event_stops_domain_accrual(event: PlatformEvent) {
+        use crate::blocking::test_support::setup;
+        // Given a focused domain accruing for 60s.
+        let (_tmp, pool, mut actor, _rx, _blocked) = setup().await;
+        actor.handle_event(focus("example.com")).await;
+        actor.clock.advance(Duration::seconds(60));
+
+        // When the app-level idle-class event arrives, Then accrual
+        // stops at that instant. Resume alone does not restart it
+        // (the registered-bridge case is proven by the live tick
+        // probe seed test); the tick adds nothing.
+        actor.handle_event(event).await;
+        assert_eq!(closed_domain_millis(&pool, "example.com").await, 60_000);
+        assert!(actor.current_domains.is_empty());
+
+        actor
+            .handle_event(PlatformEvent::Resume { uid: Uid(1000) })
+            .await;
+        actor.clock.advance(Duration::minutes(10));
+        actor
+            .handle_internal_event(InternalEvent::Flush(None), "test tick")
+            .await;
+        assert_eq!(closed_domain_millis(&pool, "example.com").await, 60_000);
+        assert!(actor.current_domains.is_empty());
+    }
+
+    #[tokio::test]
+    async fn idle_stops_domain_accrual() {
+        assert_app_event_stops_domain_accrual(PlatformEvent::Idle { uid: Uid(1000) }).await;
+    }
+
+    #[tokio::test]
+    async fn locked_stops_domain_accrual() {
+        assert_app_event_stops_domain_accrual(PlatformEvent::Locked { uid: Uid(1000) }).await;
+    }
+
+    #[tokio::test]
+    async fn tick_probes_stale_domain_beyond_max_age() {
+        use crate::blocking::test_support::setup;
+        // Given a tracked domain confirmed more than 5 minutes ago.
+        let (_tmp, pool, mut actor, _rx, _blocked) = setup().await;
+        let uid = Uid(1000);
+        actor.handle_event(focus("example.com")).await;
+        actor.clock.advance(Duration::minutes(6));
+
+        // When the probe answers with the same domain, Then elapsed
+        // is flushed and confirmation refreshes to the tick time.
+        let now = actor.clock.now();
+        let snapshot = tick_snapshot(&actor, uid, None);
+        assert_eq!(
+            domain_tick_decision(
+                now.timestamp_millis()
+                    - snapshot.tracked.as_ref().expect("tracked").confirmed_millis,
+                Some(&DomainPattern::new("example.com").unwrap()),
+                probed_domain("example.com"),
+                true,
+            ),
+            TickAction::ConfirmTracked
+        );
+        actor
+            .apply_domain_tick_outcome(uid, snapshot, Some(probed_domain("example.com")), now)
+            .await
+            .expect("confirm stale tracked domain");
+        assert_eq!(closed_domain_millis(&pool, "example.com").await, 360_000);
+        let tracked = actor.current_domains.get(&uid).expect("still tracked");
+        assert_eq!(tracked.start_millis, now.timestamp_millis());
+        assert_eq!(tracked.confirmed_millis, now.timestamp_millis());
+
+        // When the entry goes stale again and the probe answers a
+        // different domain, Then the old domain is flushed and the
+        // new one is tracked from the tick time.
+        actor.clock.advance(Duration::minutes(6));
+        let now = actor.clock.now();
+        let snapshot = tick_snapshot(&actor, uid, None);
+        actor
+            .apply_domain_tick_outcome(uid, snapshot, Some(probed_domain("other.com")), now)
+            .await
+            .expect("seed probed domain");
+        assert_eq!(closed_domain_millis(&pool, "example.com").await, 720_000);
+        let tracked = actor.current_domains.get(&uid).expect("new domain tracked");
+        assert_eq!(tracked.domain.as_str(), "other.com");
+        assert_eq!(tracked.start_millis, now.timestamp_millis());
+        assert_eq!(tracked.confirmed_millis, now.timestamp_millis());
+    }
+
+    #[test]
+    fn domain_tick_decision_exhaustive_table() {
+        // Fresh tracked entries never probe, whatever the answer.
+        for probe in [
+            probed_domain("example.com"),
+            ProbeOutcome::Unfocused,
+            ProbeOutcome::Unreachable,
+        ] {
+            for generation_ok in [true, false] {
+                assert_eq!(
+                    decision_for(60_000, Some("example.com"), probe.clone(), generation_ok),
+                    TickAction::EvaluateTracked
+                );
+            }
+        }
+
+        // Stale tracked entry, current generation.
+        assert_eq!(
+            decision_for(
+                360_000,
+                Some("example.com"),
+                probed_domain("example.com"),
+                true
+            ),
+            TickAction::ConfirmTracked
+        );
+        assert_eq!(
+            decision_for(
+                360_000,
+                Some("example.com"),
+                probed_domain("other.com"),
+                true
+            ),
+            TickAction::SeedDomain(DomainPattern::new("other.com").unwrap())
+        );
+        assert_eq!(
+            decision_for(360_000, Some("example.com"), ProbeOutcome::Unfocused, true),
+            TickAction::ForgetUnfocused
+        );
+        assert_eq!(
+            decision_for(
+                360_000,
+                Some("example.com"),
+                ProbeOutcome::Unreachable,
+                true
+            ),
+            TickAction::UnregisterAndForget
+        );
+
+        // Untracked uid, current generation.
+        assert_eq!(
+            decision_for(0, None, probed_domain("example.com"), true),
+            TickAction::SeedDomain(DomainPattern::new("example.com").unwrap())
+        );
+        assert_eq!(
+            decision_for(0, None, ProbeOutcome::Unfocused, true),
+            TickAction::ForgetUnfocused
+        );
+        assert_eq!(
+            decision_for(0, None, ProbeOutcome::Unreachable, true),
+            TickAction::UnregisterAndForget
+        );
+
+        // Stale generation discards every probed outcome.
+        for (age_ms, tracked) in [(360_000, Some("example.com")), (0, None)] {
+            for probe in [
+                probed_domain("example.com"),
+                probed_domain("other.com"),
+                ProbeOutcome::Unfocused,
+                ProbeOutcome::Unreachable,
+            ] {
+                assert_eq!(
+                    decision_for(age_ms, tracked, probe, false),
+                    TickAction::DiscardStaleGeneration
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn tick_probe_failure_unregisters_bridge_and_forgets_domain() {
+        use crate::blocking::test_support::setup_with_bridge_registry;
+        // Given a registered bridge instance and a stale tracked domain.
+        let bridge_registry = Arc::new(RwLock::new(crate::dbus::BridgeRegistry::new()));
+        let instance_id = PluginInstanceId::new("bridge-probe-failure");
+        if !register_proxy_bridge(&bridge_registry, Uid(1000), instance_id.clone()).await {
+            eprintln!(
+                "skipping tick_probe_failure_unregisters_bridge_and_forgets_domain: dbus-daemon not available"
+            );
+            return;
+        }
+        let (_tmp, pool, mut actor, _rx, _blocked) =
+            setup_with_bridge_registry(bridge_registry.clone()).await;
+        actor.handle_event(focus("example.com")).await;
+        actor.clock.advance(Duration::minutes(6));
+
+        // When the tick applies an Unreachable probe outcome for the
+        // captured generation, Then that instance is unregistered
+        // and the domain is flushed + forgotten.
+        let now = actor.clock.now();
+        let snapshot = tick_snapshot(&actor, Uid(1000), Some(instance_id));
+        assert_eq!(
+            decision_for(
+                360_000,
+                Some("example.com"),
+                ProbeOutcome::Unreachable,
+                true
+            ),
+            TickAction::UnregisterAndForget
+        );
+        actor
+            .apply_domain_tick_outcome(Uid(1000), snapshot, Some(ProbeOutcome::Unreachable), now)
+            .await
+            .expect("apply unreachable outcome");
+
+        assert!(!bridge_registry.read().await.contains_uid(&Uid(1000)));
+        assert!(actor.current_domains.is_empty());
+        assert_eq!(closed_domain_millis(&pool, "example.com").await, 360_000);
+
+        // And no further accrual happens after the tick.
+        actor.clock.advance(Duration::minutes(5));
+        actor
+            .handle_internal_event(InternalEvent::Flush(None), "test tick")
+            .await;
+        assert_eq!(closed_domain_millis(&pool, "example.com").await, 360_000);
+    }
+
+    #[tokio::test]
+    async fn tick_seeds_domain_for_registered_bridge_without_tracked_entry() {
+        use crate::blocking::test_support::setup_with_bridge_registry;
+        // Given a registered bridge and no tracked domain.
+        let bridge_registry = Arc::new(RwLock::new(crate::dbus::BridgeRegistry::new()));
+        let instance_id = PluginInstanceId::new("bridge-seed");
+        if !register_proxy_bridge(&bridge_registry, Uid(1000), instance_id.clone()).await {
+            eprintln!(
+                "skipping tick_seeds_domain_for_registered_bridge_without_tracked_entry: dbus-daemon not available"
+            );
+            return;
+        }
+        let (_tmp, _pool, mut actor, _rx, _blocked) =
+            setup_with_bridge_registry(bridge_registry.clone()).await;
+
+        // When the tick applies a Domain probe outcome, Then tracking
+        // starts at the tick time.
+        let now = actor.clock.now();
+        let snapshot = tick_snapshot(&actor, Uid(1000), Some(instance_id));
+        assert_eq!(
+            decision_for(0, None, probed_domain("example.com"), true),
+            TickAction::SeedDomain(DomainPattern::new("example.com").unwrap())
+        );
+        actor
+            .apply_domain_tick_outcome(Uid(1000), snapshot, Some(probed_domain("example.com")), now)
+            .await
+            .expect("apply seed outcome");
+
+        let tracked = actor
+            .current_domains
+            .get(&Uid(1000))
+            .expect("seeded from probe outcome");
+        assert_eq!(tracked.domain.as_str(), "example.com");
+        assert_eq!(tracked.start_millis, now.timestamp_millis());
+        assert_eq!(tracked.confirmed_millis, now.timestamp_millis());
+        assert!(bridge_registry.read().await.contains_uid(&Uid(1000)));
+    }
+
+    /// Fake bridge object server: answers `GetCurrentDomain` with a
+    /// fixed Focus payload and emits no signal ever.
+    struct FakeBridge {
+        domain: String,
+    }
+
+    #[zbus::interface(name = "org.wellbeing.v1.Bridge")]
+    impl FakeBridge {
+        async fn get_current_domain(&self) -> zvariant::OwnedValue {
+            // The daemon proxy reads an `OwnedValue`, so the reply is
+            // a Variant wrapping the `(usu)` struct — the same wire
+            // shape as the plugin's `GetFocusState`.
+            let structure = zvariant::Value::Structure(zvariant::Structure::from((
+                0u32,
+                self.domain.as_str(),
+                7u32,
+            )));
+            zvariant::OwnedValue::try_from(zvariant::Value::Value(Box::new(structure)))
+                .expect("probe payload")
+        }
+    }
+
+    #[zbus::proxy(
+        interface = "org.wellbeing.v1.Controller",
+        default_path = "/org/wellbeing/Controller"
+    )]
+    trait DaemonControllerClient {
+        fn register_bridge(&self) -> zbus::Result<()>;
+    }
+
+    fn live_test_uid() -> Uid {
+        Uid(nix::unistd::geteuid().as_raw())
+    }
+
+    async fn connect_at(address: &str) -> zbus::Connection {
+        zbus::connection::Builder::address(address)
+            .expect("address builder")
+            .build()
+            .await
+            .expect("connect to private bus")
+    }
+
+    async fn serve_fake_bridge(address: &str, domain: &str) -> zbus::Connection {
+        let conn = connect_at(address).await;
+        conn.object_server()
+            .at(
+                BRIDGE_OBJECT_PATH,
+                FakeBridge {
+                    domain: domain.to_string(),
+                },
+            )
+            .await
+            .expect("serve fake bridge");
+        conn.request_name(BRIDGE_INTERFACE)
+            .await
+            .expect("own bridge name");
+        conn
+    }
+
+    async fn serve_daemon_interface(
+        address: &str,
+        actor: &TestActor,
+        pool: &DbPool,
+        blocked_domains: crate::dbus::domain::BlockedDomainsMap,
+    ) -> (zbus::Connection, tokio::sync::mpsc::Receiver<PlatformEvent>) {
+        use crate::platform::Platform;
+        let conn = connect_at(address).await;
+        let (event_tx, event_rx) = tokio::sync::mpsc::channel(256);
+        let interface = crate::dbus::DaemonInterface::new(crate::dbus::DaemonInterfaceConfig {
+            policy_repo: crate::policy::data::PolicyRepo::new(pool.clone()),
+            categorization_repo: crate::categorization::data::CategorizationRepo::new(pool.clone()),
+            reports_repo: crate::reports::data::ReportsRepo::new(pool.clone()),
+            registry: actor.platform.registry(),
+            bridge_registry: actor.bridge_registry.clone(),
+            event_tx,
+            blocked_apps: Arc::new(RwLock::new(std::collections::HashMap::new())),
+            blocked_domains,
+            tokio_handle: tokio::runtime::Handle::current(),
+            policy_tx: actor.policy_mutation_handle(),
+        });
+        conn.object_server()
+            .at(DAEMON_OBJECT_PATH, interface)
+            .await
+            .expect("serve daemon interface");
+        conn.request_name(DAEMON_BUS_NAME)
+            .await
+            .expect("own controller name");
+        (conn, event_rx)
+    }
+
+    async fn register_fake_bridge(server: &zbus::Connection) {
+        let proxy = DaemonControllerClientProxy::builder(server)
+            .destination(DAEMON_BUS_NAME)
+            .expect("controller destination")
+            .build()
+            .await
+            .expect("controller proxy");
+        proxy.register_bridge().await.expect("RegisterBridge");
+    }
+
+    async fn emit_and_pump_domain_focus(
+        server: &zbus::Connection,
+        events: &mut tokio::sync::mpsc::Receiver<PlatformEvent>,
+        actor: &mut TestActor,
+        domain: &str,
+    ) {
+        // The subscription installs asynchronously after the
+        // RegisterBridge reply; re-emit (bounded) until forwarded.
+        for _ in 0..50 {
+            server
+                .emit_signal(
+                    None::<&str>,
+                    BRIDGE_OBJECT_PATH,
+                    BRIDGE_INTERFACE,
+                    DOMAIN_EVENT_SIGNAL,
+                    &(0u32, domain.to_string(), 7u32),
+                )
+                .await
+                .expect("emit DomainEvent");
+            match tokio::time::timeout(std::time::Duration::from_millis(200), events.recv()).await {
+                Ok(Some(event)) => {
+                    actor.handle_event(event).await;
+                    return;
+                }
+                _ => continue,
+            }
+        }
+        panic!("fake bridge DomainEvent never forwarded to the actor");
+    }
+
+    #[tokio::test]
+    async fn tick_probe_live_seeds_domain_without_any_signal() {
+        use crate::blocking::test_support::{setup_with_bridge_registry, spawn_private_bus};
+        // Given a fake bridge serving only the probe (no signals),
+        // registered through the real RegisterBridge on a private bus.
+        let Some(bus) = spawn_private_bus() else {
+            eprintln!(
+                "skipping tick_probe_live_seeds_domain_without_any_signal: dbus-daemon not available"
+            );
+            return;
+        };
+        let bridge_registry = Arc::new(RwLock::new(crate::dbus::BridgeRegistry::new()));
+        let (_tmp, _pool, mut actor, _rx, blocked_domains) =
+            setup_with_bridge_registry(bridge_registry.clone()).await;
+        let server = serve_fake_bridge(bus.address(), "example.com").await;
+        let (_daemon_conn, _events) =
+            serve_daemon_interface(bus.address(), &actor, &_pool, blocked_domains).await;
+        register_fake_bridge(&server).await;
+        let uid = live_test_uid();
+        assert!(bridge_registry.read().await.contains_uid(&uid));
+
+        // When the clock passes the tracked-age bound and the tick
+        // fires, Then the domain is seeded from the probe answer
+        // alone, with accrual starting at tick time.
+        actor.clock.advance(Duration::minutes(6));
+        actor
+            .handle_internal_event(InternalEvent::Flush(None), "test tick")
+            .await;
+
+        let tracked = actor
+            .current_domains
+            .get(&uid)
+            .expect("domain seeded from probe answer alone");
+        let now = actor.clock.now().timestamp_millis();
+        assert_eq!(tracked.domain.as_str(), "example.com");
+        assert_eq!(tracked.start_millis, now);
+        assert_eq!(tracked.confirmed_millis, now);
+    }
+
+    #[tokio::test]
+    async fn tick_probe_live_failure_unregisters_and_forgets() {
+        use crate::blocking::test_support::{setup_with_bridge_registry, spawn_private_bus};
+        // Given a tracked domain seeded via a real DomainEvent signal
+        // from the fake bridge.
+        let Some(bus) = spawn_private_bus() else {
+            eprintln!(
+                "skipping tick_probe_live_failure_unregisters_and_forgets: dbus-daemon not available"
+            );
+            return;
+        };
+        let bridge_registry = Arc::new(RwLock::new(crate::dbus::BridgeRegistry::new()));
+        let (_tmp, pool, mut actor, _rx, blocked_domains) =
+            setup_with_bridge_registry(bridge_registry.clone()).await;
+        let mut server = Some(serve_fake_bridge(bus.address(), "example.com").await);
+        let (_daemon_conn, mut events) =
+            serve_daemon_interface(bus.address(), &actor, &pool, blocked_domains).await;
+        register_fake_bridge(server.as_ref().expect("fake bridge connection")).await;
+        let uid = live_test_uid();
+        assert!(bridge_registry.read().await.contains_uid(&uid));
+        emit_and_pump_domain_focus(
+            server.as_ref().expect("fake bridge connection"),
+            &mut events,
+            &mut actor,
+            "example.com",
+        )
+        .await;
+        assert!(actor.current_domains.contains_key(&uid));
+
+        // When the fake bridge connection drops, the clock passes
+        // the age bound, and the tick probes, Then the instance is
+        // unregistered (generation-checked) and the domain flushed +
+        // forgotten.
+        server
+            .take()
+            .expect("fake bridge connection")
+            .close()
+            .await
+            .expect("close fake bridge connection");
+        actor.clock.advance(Duration::minutes(6));
+        actor
+            .handle_internal_event(InternalEvent::Flush(None), "test tick")
+            .await;
+
+        assert!(!bridge_registry.read().await.contains_uid(&uid));
+        assert!(!actor.current_domains.contains_key(&uid));
+        assert_eq!(
+            closed_domain_millis_for(&pool, uid, "example.com").await,
+            360_000
         );
     }
 }

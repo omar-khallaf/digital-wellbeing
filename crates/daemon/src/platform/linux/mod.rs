@@ -13,7 +13,9 @@ use crate::platform::{Platform, PlatformEvent};
 mod bridge;
 mod manager;
 
-pub use bridge::{BridgeManagerProxy, parse_domain_event};
+pub use bridge::{
+    BridgeManagerProxy, BridgeProbeClient, DomainEventStream, ProbeOutcome, parse_domain_event,
+};
 pub use manager::{ManagerClient, ManagerProxy, PluginRegistry};
 
 #[proxy(

@@ -211,6 +211,19 @@ impl DaemonInterface {
             let mut reg = self.bridge_registry.write().await;
             reg.register(instance, uid, proxy);
         }
+        // A (re-)registration replaces any previous bridge instance
+        // for this uid: its tracked domain may predate a tab change
+        // that happened while the old instance was down, so the
+        // enforcer flushes and clears it and reseeds from the bridge
+        // resync re-emit plus the tick probe. try_send for the same
+        // non-blocking reason as RegisterPlugin: if the internal
+        // channel is momentarily full, the 5-minute tracked-domain
+        // age bound reseeds by probe anyway, whereas awaiting here
+        // would delay the RegisterBridge reply behind a wedged
+        // enforcer.
+        let _ = self
+            .policy_tx
+            .try_send(crate::blocking::InternalEvent::BridgeRegistered { uid });
 
         // Forward in a spawned task (same pattern as register_plugin):
         // inline forwarding would block the RegisterBridge reply.
