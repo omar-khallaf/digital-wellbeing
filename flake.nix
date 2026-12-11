@@ -196,6 +196,7 @@
             else
               pkgs.pkgsCross.musl64;
           staticMuslRustPlatform = muslCrossPkgs.rustPlatform;
+          pkgVersion = "0.2.0";
           cargoLock = {
             lockFile = ./Cargo.lock;
             outputHashes = {
@@ -223,7 +224,7 @@
         rec {
           wellbeing-daemon = rustPlatform.buildRustPackage {
             pname = "wellbeing-daemon";
-            version = "0.1.0";
+            version = pkgVersion;
             src = ./.;
             inherit cargoLock;
             cargoBuildFlags = [
@@ -250,9 +251,9 @@
 
           wellbeing-extension = pkgs.buildNpmPackage {
             pname = "wellbeing-extension";
-            version = "0.1.0";
+            version = pkgVersion;
             src = ./extension;
-            npmDepsHash = "sha256-XGkmG3fSgI59mc5JOJOSQMOxux8AtvZQdDj2s1DVGpA=";
+            npmDepsHash = "sha256-g+TvkluonYTnwU++/HH9d+k5HHkm5jBK1uQwxX0lv+c=";
             nodejs = pkgs.nodejs_22;
             buildPhase = ''
               runHook preBuild
@@ -276,7 +277,7 @@
 
           wellbeing-bridge = staticMuslRustPlatform.buildRustPackage {
             pname = "wellbeing-bridge";
-            version = "0.1.0";
+            version = pkgVersion;
             src = ./.;
             inherit cargoLock;
             cargoBuildFlags = [
@@ -305,7 +306,7 @@
 
           wellbeing-gui = rustPlatform.buildRustPackage {
             pname = "wellbeing-gui";
-            version = "0.1.0";
+            version = pkgVersion;
             src = ./.;
             inherit cargoLock;
             cargoBuildFlags = [
@@ -369,7 +370,7 @@
             in
             pkgs.stdenv.mkDerivation {
               pname = "wellbeing-hyprland-plugin";
-              version = "0.1.0";
+              version = pkgVersion;
               src = ./plugins/hyprland;
               nativeBuildInputs = with pkgs; [
                 cmake

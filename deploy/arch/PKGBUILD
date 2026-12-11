@@ -6,8 +6,8 @@ pkgname=(
   'wellbeing-bridge'
   'wellbeing-hyprland-plugin'
 )
-pkgver=0.1.0
-pkgrel=3
+pkgver=0.2.0
+pkgrel=1
 pkgdesc="Digital Wellbeing for Wayland — system daemon, GUI, native-messaging bridge, Hyprland plugin"
 arch=('x86_64' 'aarch64')
 url="https://github.com/omar/digital-wellbeing"
