@@ -52,6 +52,23 @@ Description: Digital Wellbeing desktop GUI
  Connects to the daemon exclusively over D-Bus; does not access
  SQLite directly.
 
+Package: wellbeing-bridge
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}, wellbeing-common, dbus
+Description: Digital Wellbeing native-messaging bridge
+ Native-messaging host (com.wellbeing.bridge) connecting the browser
+ extension to the daemon over D-Bus, plus the packaged Chromium and
+ Firefox extensions under /usr/share/wellbeing/extension/ and
+ system-wide native-messaging manifests for Chrome and Chromium (the
+ Chrome directory also covers Brave) and Firefox.
+ .
+ This is the dynamic glibc build for distro browsers; Flatpak
+ browsers cannot exec it and should use the static bridge installed
+ by deploy/native-messaging/install.sh instead. Load the Chromium
+ extension unpacked from /usr/share/wellbeing/extension/chromium;
+ its extension ID is derived from that path and baked into the
+ packaged manifests.
+
 Package: wellbeing-hyprland-plugin
 Architecture: any
 Depends: ${shlibs:Depends}, ${misc:Depends}, wellbeing-common, dbus, hyprland (= 0.55.2)

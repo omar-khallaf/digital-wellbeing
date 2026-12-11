@@ -1,3 +1,11 @@
+digital-wellbeing (0.1.0-2) UNRELEASED; urgency=low
+
+  * New wellbeing-bridge package: native-messaging host binary,
+    packaged Chromium/Firefox browser extensions, and system-wide
+    Chrome/Chromium/Firefox native-messaging manifests.
+
+ -- Digital Wellbeing Maintainers <maintainers@example.com>  Fri, 11 Dec 2026 00:00:00 +0000
+
 digital-wellbeing (0.1.0-1) unstable; urgency=low
 
   * Initial release.

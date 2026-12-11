@@ -1,8 +1,14 @@
-pkgname=digital-wellbeing
 pkgbase=digital-wellbeing
+pkgname=(
+  'digital-wellbeing-common'
+  'wellbeing-daemon'
+  'wellbeing-gui'
+  'wellbeing-bridge'
+  'wellbeing-hyprland-plugin'
+)
 pkgver=0.1.0
-pkgrel=1
-pkgdesc="Digital Wellbeing for Wayland — system daemon, GUI, Hyprland plugin"
+pkgrel=2
+pkgdesc="Digital Wellbeing for Wayland — system daemon, GUI, native-messaging bridge, Hyprland plugin"
 arch=('x86_64' 'aarch64')
 url="https://github.com/omar/digital-wellbeing"
 license=('MIT')
@@ -25,16 +31,16 @@ makedepends=(
 optdepends=(
   'hyprland: compositor plugin backend'
 )
-source=("$pkgname::git+https://github.com/omar/digital-wellbeing.git#tag=v$pkgver")
+source=("$pkgbase::git+https://github.com/omar/digital-wellbeing.git#tag=v$pkgver")
 sha256sums=('SKIP')
 options=('!lto')
 
-# Build both Rust binaries and the plugin in one shot.
+# Build all Rust binaries and the plugin in one shot.
 build() {
-  cd "$srcdir/$pkgname"
+  cd "$srcdir/$pkgbase"
 
-  # Rust workspace (daemon + gui + core)
-  cargo build --release -p wellbeing-daemon -p wellbeing-gui --workspace
+  # Rust workspace (daemon + gui + bridge + core)
+  cargo build --release -p wellbeing-daemon -p wellbeing-gui -p wellbeing-bridge --workspace
 
   # Hyprland compositor plugin (preset-driven superbuild root)
   cd plugins/hyprland
@@ -51,7 +57,7 @@ package_digital-wellbeing-common() {
   depends=('dbus')
   install=digital-wellbeing-common.install
 
-  cd "$srcdir/$pkgname"
+  cd "$srcdir/$pkgbase"
 
   install -Dm644 deploy/dbus/org.wellbeing.v1.Controller.conf \
     "$pkgdir/usr/share/dbus-1/system.d/org.wellbeing.v1.Controller.conf"
@@ -71,11 +77,12 @@ package_wellbeing-daemon() {
     'digital-wellbeing-common'
     'dbus'
     'glibc'
+    'gcc-libs'
   )
   provides=("$pkgbase")
   conflicts=("$pkgbase")
 
-  cd "$srcdir/$pkgname"
+  cd "$srcdir/$pkgbase"
   install -Dm755 target/release/wellbeing-daemon \
     "$pkgdir/usr/bin/wellbeing-daemon"
 }
@@ -93,18 +100,66 @@ package_wellbeing-gui() {
     'pango'
     'libinput'
     'glibc'
+    'gcc-libs'
   )
   optdepends=(
     'hyprland: for Wayland sessions'
   )
 
-  cd "$srcdir/$pkgname"
+  cd "$srcdir/$pkgbase"
   install -Dm755 target/release/wellbeing-gui \
     "$pkgdir/usr/bin/wellbeing-gui"
   install -Dm644 deploy/desktop/wellbeing-gui.desktop \
     "$pkgdir/usr/share/applications/wellbeing-gui.desktop"
   install -Dm644 deploy/desktop/wellbeing-gui.svg \
     "$pkgdir/usr/share/icons/hicolor/scalable/apps/wellbeing-gui.svg"
+}
+
+package_wellbeing-bridge() {
+  pkgdesc="Digital Wellbeing native-messaging bridge (dynamic glibc build for distro browsers; Flatpak browsers use the static bridge from deploy/native-messaging/install.sh)"
+  depends=(
+    'digital-wellbeing-common'
+    'dbus'
+    'glibc'
+    'gcc-libs'
+  )
+  optdepends=(
+    'chromium: Chromium browser integration'
+    'google-chrome: Chrome browser integration'
+    'brave-browser: Brave browser integration (uses the Chrome native-messaging directory)'
+    'firefox: Firefox browser integration'
+  )
+
+  cd "$srcdir/$pkgbase"
+
+  install -Dm755 target/release/wellbeing-bridge \
+    "$pkgdir/usr/lib/wellbeing/bridge/wellbeing-bridge"
+  install -d "$pkgdir/usr/share/wellbeing/extension"
+  cp -r extension/chromium "$pkgdir/usr/share/wellbeing/extension/"
+  cp -r extension/firefox "$pkgdir/usr/share/wellbeing/extension/"
+
+  # System-wide native-messaging manifests. The Chromium extension ID is
+  # computed here, at package-build time, from the packaged extension
+  # path: first 32 hex nibbles of sha256(path), 0-9a-f mapped to a-p.
+  # The Chrome directory also covers Brave (brave-core overrides
+  # DIR_NATIVE_MESSAGING to /etc/opt/chrome/native-messaging-hosts on
+  # Linux); Firefox distro builds read /usr/lib/mozilla/...
+  local _bridge_path="/usr/lib/wellbeing/bridge/wellbeing-bridge"
+  local _ext_path="/usr/share/wellbeing/extension/chromium"
+  local _ext_id
+  _ext_id=$(printf %s "$_ext_path" | sha256sum | cut -c1-32 | tr '0123456789abcdef' 'abcdefghijklmnop')
+
+  install -dm755 "$pkgdir/etc/opt/chrome/native-messaging-hosts" \
+    "$pkgdir/etc/chromium/native-messaging-hosts" \
+    "$pkgdir/usr/lib/mozilla/native-messaging-hosts"
+  printf '{\n  "name": "com.wellbeing.bridge",\n  "description": "Digital Wellbeing domain bridge",\n  "path": "%s",\n  "type": "stdio",\n  "allowed_origins": ["chrome-extension://%s/"]\n}\n' \
+    "$_bridge_path" "$_ext_id" \
+    > "$pkgdir/etc/opt/chrome/native-messaging-hosts/com.wellbeing.bridge.json"
+  cp "$pkgdir/etc/opt/chrome/native-messaging-hosts/com.wellbeing.bridge.json" \
+    "$pkgdir/etc/chromium/native-messaging-hosts/com.wellbeing.bridge.json"
+  printf '{\n  "name": "com.wellbeing.bridge",\n  "description": "Digital Wellbeing domain bridge",\n  "path": "%s",\n  "type": "stdio",\n  "allowed_extensions": ["wellbeing-bridge@digital-wellbeing.khallaf.uk"]\n}\n' \
+    "$_bridge_path" \
+    > "$pkgdir/usr/lib/mozilla/native-messaging-hosts/com.wellbeing.bridge.json"
 }
 
 package_wellbeing-hyprland-plugin() {
@@ -119,11 +174,12 @@ package_wellbeing-hyprland-plugin() {
     'glslang'
     'lua'
     'glibc'
+    'gcc-libs'
   )
   provides=("$pkgbase-plugin")
   conflicts=("$pkgbase-plugin")
 
-  cd "$srcdir/$pkgname"
+  cd "$srcdir/$pkgbase"
   case "$CARCH" in
     x86_64) _preset=linux-amd64 ;;
     aarch64) _preset=linux-aarch64 ;;
@@ -131,6 +187,6 @@ package_wellbeing-hyprland-plugin() {
   install -Dm755 "plugins/hyprland/build/$_preset/app/libwellbeing-hyprland-plugin.so" \
     "$pkgdir/usr/lib/hyprland-plugins/libwellbeing-hyprland-plugin.so"
   strip --strip-unneeded "$pkgdir/usr/lib/hyprland-plugins/libwellbeing-hyprland-plugin.so"
-  install -Dm644 "$srcdir/$pkgname/deploy/hyprland/wellbeing-hyprland-plugin.conf.example" \
+  install -Dm644 "$srcdir/$pkgbase/deploy/hyprland/wellbeing-hyprland-plugin.conf.example" \
     "$pkgdir/usr/share/doc/wellbeing-hyprland-plugin/examples/wellbeing-hyprland-plugin.conf.example"
 }

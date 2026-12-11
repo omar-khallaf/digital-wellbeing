@@ -13,7 +13,7 @@ PRESET := $(shell if [ "$$(dpkg-architecture -qDEB_HOST_ARCH)" = "arm64" ]; then
 	dh $@ --buildsystem=cargo
 
 override_dh_auto_build:
-	cargo build --release -p wellbeing-daemon -p wellbeing-gui --workspace
+	cargo build --release -p wellbeing-daemon -p wellbeing-gui -p wellbeing-bridge --workspace
 	cd plugins/hyprland && \
 		cmake --preset $(PRESET) -DBUILD_TESTING=OFF && \
 		cmake --build --preset $(PRESET)
@@ -24,6 +24,33 @@ override_dh_auto_install:
 	install -Dm755 target/release/wellbeing-gui debian/wellbeing-gui/usr/bin/wellbeing-gui
 	install -Dm644 deploy/desktop/wellbeing-gui.desktop debian/wellbeing-gui/usr/share/applications/wellbeing-gui.desktop
 	install -Dm644 deploy/desktop/wellbeing-gui.svg debian/wellbeing-gui/usr/share/icons/hicolor/scalable/apps/wellbeing-gui.svg
+
+	# Browser bridge: binary, extension trees, native-messaging manifests.
+	# The Chromium extension ID is computed here, at package-build time,
+	# from the packaged extension path: first 32 hex nibbles of
+	# sha256(path), 0-9a-f mapped to a-p. The Chrome directory also
+	# covers Brave (brave-core overrides DIR_NATIVE_MESSAGING to
+	# /etc/opt/chrome/native-messaging-hosts on Linux); Firefox distro
+	# builds read /usr/lib/mozilla/native-messaging-hosts.
+	install -Dm755 target/release/wellbeing-bridge debian/wellbeing-bridge/usr/lib/wellbeing/bridge/wellbeing-bridge
+	install -d debian/wellbeing-bridge/usr/share/wellbeing/extension
+	cp -r extension/chromium debian/wellbeing-bridge/usr/share/wellbeing/extension/
+	cp -r extension/firefox debian/wellbeing-bridge/usr/share/wellbeing/extension/
+	install -dm755 debian/wellbeing-bridge/etc/opt/chrome/native-messaging-hosts \
+		debian/wellbeing-bridge/etc/chromium/native-messaging-hosts \
+		debian/wellbeing-bridge/usr/lib/mozilla/native-messaging-hosts
+	# &&-chained, plus an ID length guard: a pipeline reports only its
+	# last stage, so a failed sha256sum must not yield an empty-ID manifest.
+	bridge_path=/usr/lib/wellbeing/bridge/wellbeing-bridge && \
+	ext_path=/usr/share/wellbeing/extension/chromium && \
+	ext_id=$$(printf %s "$$ext_path" | sha256sum | cut -c1-32 | tr '0123456789abcdef' 'abcdefghijklmnop') && \
+	[ $${#ext_id} -eq 32 ] && \
+	printf '{\n  "name": "com.wellbeing.bridge",\n  "description": "Digital Wellbeing domain bridge",\n  "path": "%s",\n  "type": "stdio",\n  "allowed_origins": ["chrome-extension://%s/"]\n}\n' \
+		"$$bridge_path" "$$ext_id" > debian/wellbeing-bridge/etc/opt/chrome/native-messaging-hosts/com.wellbeing.bridge.json && \
+	cp debian/wellbeing-bridge/etc/opt/chrome/native-messaging-hosts/com.wellbeing.bridge.json \
+		debian/wellbeing-bridge/etc/chromium/native-messaging-hosts/com.wellbeing.bridge.json && \
+	printf '{\n  "name": "com.wellbeing.bridge",\n  "description": "Digital Wellbeing domain bridge",\n  "path": "%s",\n  "type": "stdio",\n  "allowed_extensions": ["wellbeing-bridge@digital-wellbeing.khallaf.uk"]\n}\n' \
+		"$$bridge_path" > debian/wellbeing-bridge/usr/lib/mozilla/native-messaging-hosts/com.wellbeing.bridge.json
 
 	# Hyprland plugin
 	cd plugins/hyprland/build/$(PRESET)/app && \
