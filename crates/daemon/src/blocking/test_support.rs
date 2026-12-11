@@ -9,7 +9,6 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::{DateTime, TimeZone, Utc};
 use tempfile::TempDir;
@@ -21,27 +20,20 @@ use wellbeing_core::{
 
 use crate::blocking::EnforcerActor;
 use crate::dbus::BridgeRegistry;
-use crate::platform::linux::BridgeManagerProxy;
+use crate::platform::linux::{BridgeManagerProxy, ManagerProxy};
 use crate::platform::{Platform, PlatformEvent, PluginRegistry};
 use crate::signal::DaemonSignal;
 use crate::store::{DbPool, StoreBuilder};
 
 pub struct MockPlatform {
     registry: Arc<RwLock<PluginRegistry>>,
-    notify_calls: AtomicU64,
 }
 
 impl MockPlatform {
     pub fn new() -> Self {
         Self {
             registry: Arc::new(RwLock::new(PluginRegistry::new())),
-            notify_calls: AtomicU64::new(0),
         }
-    }
-
-    /// Number of `notify` calls received (notification-throttle tests).
-    pub fn notify_calls(&self) -> u64 {
-        self.notify_calls.load(Ordering::Relaxed)
     }
 }
 
@@ -53,11 +45,6 @@ impl Default for MockPlatform {
 
 impl Platform for MockPlatform {
     type EventStream = tokio_stream::wrappers::ReceiverStream<PlatformEvent>;
-
-    async fn notify(&self, _title: &str, _body: &str) -> anyhow::Result<()> {
-        self.notify_calls.fetch_add(1, Ordering::Relaxed);
-        Ok(())
-    }
 
     fn registry(&self) -> Arc<RwLock<PluginRegistry>> {
         self.registry.clone()
@@ -175,6 +162,22 @@ pub async fn bridge_proxy_at(address: &str) -> Option<BridgeManagerProxy<'static
         .ok()?;
     BridgeManagerProxy::builder(&conn)
         .destination("org.wellbeing.v1.Bridge")
+        .ok()?
+        .build()
+        .await
+        .ok()
+}
+
+/// Build a plugin (Manager) proxy on a fresh connection to the bus at
+/// `address`, so tests can register a fake plugin in a registry.
+pub async fn manager_proxy_at(address: &str) -> Option<ManagerProxy<'static>> {
+    let conn = zbus::connection::Builder::address(address)
+        .ok()?
+        .build()
+        .await
+        .ok()?;
+    ManagerProxy::builder(&conn)
+        .destination("org.wellbeing.v1.Manager")
         .ok()?
         .build()
         .await

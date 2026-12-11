@@ -83,10 +83,8 @@ async fn main() -> Result<()> {
 
     wiring::spawn_prune_loop(pool.clone());
 
-    let (platform, event_stream) = wellbeing_daemon::platform::linux::LinuxPlatformBuilder::new()
-        .build(bus)
-        .await
-        .context("failed to build platform")?;
+    let (platform, event_stream) =
+        wellbeing_daemon::platform::linux::LinuxPlatformBuilder::new().build();
     let platform = Arc::new(platform);
     info!("platform layer ready");
 

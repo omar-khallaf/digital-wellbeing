@@ -41,6 +41,11 @@ pub trait Manager {
     /// format as the `Event` signal.  The client should use
     /// [`parse_event_payload`] to decode the value.
     fn get_focus_state(&self) -> zbus::Result<OwnedValue>;
+
+    /// Ask the plugin to display a notification (`title`, `body`) to
+    /// the user of this session. No return payload; failure to
+    /// display is a D-Bus error reply.
+    fn notify_user(&self, title: &str, body: &str) -> zbus::Result<()>;
 }
 
 pub struct ManagerClient {
@@ -72,6 +77,13 @@ impl ManagerClient {
                 None
             }
         }
+    }
+
+    /// Ask the plugin to display a notification via its `NotifyUser`
+    /// method. The error is returned (not swallowed) so the caller
+    /// can tell delivery failed and skip its throttle record.
+    pub async fn notify_user(&self, title: &str, body: &str) -> zbus::Result<()> {
+        self.proxy.notify_user(title, body).await
     }
 }
 

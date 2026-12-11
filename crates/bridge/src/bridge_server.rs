@@ -7,6 +7,7 @@
 //! only once registration completed (`can_emit`, mirroring the
 //! plugin's `canEmit()` gate).
 
+use std::collections::HashMap;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -45,15 +46,44 @@ pub fn variant_wrapped_payload(
         .map_err(ProbePayloadError::Serialize)
 }
 
+/// Freedesktop notifications proxy, used on the session connection
+/// only (see `notify_user`).
+#[zbus::proxy(
+    interface = "org.freedesktop.Notifications",
+    default_service = "org.freedesktop.Notifications",
+    default_path = "/org/freedesktop/Notifications"
+)]
+trait Notifications {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "freedesktop Notify wire argument list is fixed by the specification"
+    )]
+    async fn notify(
+        &self,
+        app_name: &str,
+        replaces_id: u32,
+        app_icon: &str,
+        summary: &str,
+        body: &str,
+        actions: &[&str],
+        hints: HashMap<String, zvariant::Value<'_>>,
+        expire_timeout: i32,
+    ) -> zbus::Result<u32>;
+}
+
 /// D-Bus interface object exported on every available bus connection.
 pub struct BridgeService {
     focused: SharedFocusedState,
+    /// Shared link state, for the session-bus connection notifications
+    /// must go out on.
+    link: Arc<LinkState>,
 }
 
 impl BridgeService {
-    /// Serve probe answers from the shared foreground state.
-    pub fn new(focused: SharedFocusedState) -> Self {
-        Self { focused }
+    /// Serve probe answers from the shared foreground state;
+    /// notifications go out on `link`'s session connection.
+    pub fn new(focused: SharedFocusedState, link: Arc<LinkState>) -> Self {
+        Self { focused, link }
     }
 }
 
@@ -65,6 +95,39 @@ impl BridgeService {
         let (tag, domain, tab_id) = self.focused.probe_payload();
         variant_wrapped_payload(tag, &domain, tab_id)
             .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))
+    }
+
+    /// Display a notification via the freedesktop notifications
+    /// server on the session bus: the sandbox broker denies the
+    /// system connection, and a flatpak session proxy restricts
+    /// name ownership to the session bus.
+    async fn notify_user(&self, title: String, body: String) -> Result<(), zbus::fdo::Error> {
+        let Some(conn) = self.link.connection_for(BusKind::Session) else {
+            return Err(zbus::fdo::Error::Failed(
+                "no session bus connection for notification".to_string(),
+            ));
+        };
+        // Built per call: notifications are throttled to at most
+        // once a day per policy subject, so proxy construction cost
+        // is irrelevant, and looking the connection up per call
+        // honors whatever the link currently holds.
+        let proxy = NotificationsProxy::new(&conn)
+            .await
+            .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
+        let _ = proxy
+            .notify(
+                "digital-wellbeing",
+                0,
+                "",
+                &title,
+                &body,
+                &[],
+                HashMap::new(),
+                -1,
+            )
+            .await
+            .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
+        Ok(())
     }
 }
 
@@ -333,6 +396,191 @@ mod tests {
             link.resync_emit(&focused).await,
             EmitOutcome::NoCurrentFocus
         );
+    }
+
+    /// One recorded `org.freedesktop.Notifications.Notify` call.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct RecordedNotify {
+        app_name: String,
+        replaces_id: u32,
+        app_icon: String,
+        summary: String,
+        body: String,
+        actions: Vec<String>,
+        hints_empty: bool,
+        expire_timeout: i32,
+    }
+
+    /// Fake freedesktop notifications server recording every call.
+    struct FakeNotifications {
+        calls: Arc<std::sync::Mutex<Vec<RecordedNotify>>>,
+    }
+
+    #[zbus::interface(name = "org.freedesktop.Notifications")]
+    impl FakeNotifications {
+        #[allow(
+            clippy::too_many_arguments,
+            reason = "freedesktop Notify wire argument list is fixed by the specification"
+        )]
+        async fn notify(
+            &self,
+            app_name: String,
+            replaces_id: u32,
+            app_icon: String,
+            summary: String,
+            body: String,
+            actions: Vec<String>,
+            hints: std::collections::HashMap<String, zvariant::OwnedValue>,
+            expire_timeout: i32,
+        ) -> u32 {
+            self.calls
+                .lock()
+                .expect("notify recorder")
+                .push(RecordedNotify {
+                    app_name,
+                    replaces_id,
+                    app_icon,
+                    summary,
+                    body,
+                    actions,
+                    hints_empty: hints.is_empty(),
+                    expire_timeout,
+                });
+            7
+        }
+    }
+
+    #[zbus::proxy(
+        interface = "org.wellbeing.v1.Bridge",
+        default_service = "org.wellbeing.v1.Bridge",
+        default_path = "/org/wellbeing/Bridge"
+    )]
+    trait BridgeNotifyClient {
+        fn notify_user(&self, title: &str, body: &str) -> zbus::Result<()>;
+    }
+
+    /// A spawned private bus daemon, killed on drop.
+    struct NotifyBusGuard(std::process::Child);
+
+    impl Drop for NotifyBusGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn spawn_notify_private_bus() -> Option<(String, NotifyBusGuard)> {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+        let mut child = Command::new("dbus-daemon")
+            .args(["--session", "--print-address=1", "--nofork"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let mut stdout = BufReader::new(child.stdout.take()?);
+        let mut address = String::new();
+        stdout.read_line(&mut address).ok()?;
+        let address = address.trim().to_owned();
+        if address.is_empty() {
+            return None;
+        }
+        Some((address, NotifyBusGuard(child)))
+    }
+
+    async fn connect_notify_at(address: &str) -> Connection {
+        zbus::connection::Builder::address(address)
+            .expect("address builder")
+            .build()
+            .await
+            .expect("connect to private bus")
+    }
+
+    /// `NotifyUser` on the Bridge interface must forward to
+    /// `org.freedesktop.Notifications.Notify` on the session bus with
+    /// the frozen argument shape.
+    #[tokio::test]
+    async fn notify_user_forwards_to_freedesktop_notifications_on_session_bus() {
+        let Some((address, _bus)) = spawn_notify_private_bus() else {
+            eprintln!(
+                "skipping notify_user_forwards_to_freedesktop_notifications_on_session_bus: dbus-daemon not available"
+            );
+            return;
+        };
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let notifications_conn = connect_notify_at(&address).await;
+        notifications_conn
+            .object_server()
+            .at(
+                "/org/freedesktop/Notifications",
+                FakeNotifications {
+                    calls: calls.clone(),
+                },
+            )
+            .await
+            .expect("serve fake notifications");
+        notifications_conn
+            .request_name("org.freedesktop.Notifications")
+            .await
+            .expect("own notifications name");
+
+        let link = Arc::new(LinkState::new());
+        let session_conn = connect_notify_at(&address).await;
+        link.set_session_connection(Some(session_conn));
+        let service_conn = connect_notify_at(&address).await;
+        service_conn
+            .object_server()
+            .at(
+                BRIDGE_OBJECT_PATH,
+                BridgeService::new(SharedFocusedState::new(), link),
+            )
+            .await
+            .expect("serve bridge service");
+        service_conn
+            .request_name(BRIDGE_INTERFACE)
+            .await
+            .expect("own bridge name");
+
+        let client_conn = connect_notify_at(&address).await;
+        let client = BridgeNotifyClientProxy::builder(&client_conn)
+            .build()
+            .await
+            .expect("bridge notify client proxy");
+        client
+            .notify_user(
+                "Usage limit reached",
+                "example.com has exceeded its usage threshold.",
+            )
+            .await
+            .expect("NotifyUser call");
+
+        assert_eq!(
+            calls.lock().expect("notify recorder").clone(),
+            vec![RecordedNotify {
+                app_name: "digital-wellbeing".to_string(),
+                replaces_id: 0,
+                app_icon: String::new(),
+                summary: "Usage limit reached".to_string(),
+                body: "example.com has exceeded its usage threshold.".to_string(),
+                actions: Vec::new(),
+                hints_empty: true,
+                expire_timeout: -1,
+            }]
+        );
+    }
+
+    /// With no session connection in the link, `NotifyUser` fails as
+    /// a D-Bus `Failed` error instead of panicking or silently
+    /// succeeding, so the daemon records no throttle for it.
+    #[tokio::test]
+    async fn notify_user_without_session_connection_is_failed_error() {
+        let service = BridgeService::new(SharedFocusedState::new(), Arc::new(LinkState::new()));
+
+        let result = service
+            .notify_user("title".to_string(), "body".to_string())
+            .await;
+
+        assert!(matches!(result, Err(zbus::fdo::Error::Failed(_))));
     }
 
     #[tokio::test]

@@ -159,6 +159,7 @@ impl<P: crate::platform::Platform, C: wellbeing_core::Clock> EnforcerActor<P, C>
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use chrono::Duration;
     use tokio::sync::RwLock;
@@ -167,7 +168,7 @@ mod tests {
         PolicyInput, TargetType, Uid,
         dbus_constants::{
             BRIDGE_INTERFACE, BRIDGE_OBJECT_PATH, DAEMON_BUS_NAME, DAEMON_OBJECT_PATH,
-            DOMAIN_EVENT_SIGNAL,
+            DOMAIN_EVENT_SIGNAL, MANAGER_INTERFACE, MANAGER_OBJECT_PATH,
         },
     };
 
@@ -648,30 +649,276 @@ mod tests {
         }
     }
 
-    /// Given a Notify policy over threshold, when evaluation repeats on
-    /// the same clock day, then only one desktop notification fires;
-    /// after the clock crosses a day, it fires again.
+    /// Given a Notify app policy over threshold and no registered
+    /// plugin, when the app is evaluated, then the notification is
+    /// dropped WITHOUT recording the daily throttle: registering a
+    /// fake plugin afterwards lets the same-day re-evaluation deliver
+    /// exactly once, and the next day delivers again.
     #[tokio::test]
-    async fn notify_fires_once_per_day_per_policy() {
-        let (_tmp, pool, mut actor, _rx, _blocked) = crate::blocking::test_support::setup().await;
+    async fn app_notify_routes_to_registered_plugin_and_records_throttle_on_delivery() {
+        use crate::blocking::test_support::{manager_proxy_at, setup, spawn_private_bus};
+        use crate::platform::Platform;
+
+        let Some(bus) = spawn_private_bus() else {
+            eprintln!(
+                "skipping app_notify_routes_to_registered_plugin_and_records_throttle_on_delivery: dbus-daemon not available"
+            );
+            return;
+        };
+        let recorder: NotifyRecorder = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let _plugin_server = serve_fake_plugin(
+            bus.address(),
+            recorder.clone(),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .await;
+        let Some(proxy) = manager_proxy_at(bus.address()).await else {
+            eprintln!(
+                "skipping app_notify_routes_to_registered_plugin_and_records_throttle_on_delivery: cannot build manager proxy"
+            );
+            return;
+        };
+        let (_tmp, pool, mut actor, _rx, _blocked) = setup().await;
         create_app_policy(&actor, "firefox", Effect::Notify, 100, 1).await;
-        // VirtualClock starts at 1970-01-12 (dt(1_000_000) seconds);
-        // +25h lands on 1970-01-13. Seed both days above the limit.
         seed_app_usage(&actor, &pool, "firefox", &["1970-01-12", "1970-01-13"]).await;
 
+        // No plugin registered for the uid: drop, no throttle record.
         actor
             .handle_event(app_focus_event("firefox", Uid(1000)))
             .await;
-        actor
-            .handle_event(app_focus_event("firefox", Uid(1000)))
-            .await;
-        assert_eq!(actor.platform.notify_calls(), 1);
+        assert!(recorder.lock().expect("notify recorder").is_empty());
 
+        // Registering the fake plugin lets the same-day re-evaluation
+        // deliver (proving the drop above recorded nothing).
+        actor.platform.registry().write().await.register(
+            PluginInstanceId::new("fake-plugin"),
+            Uid(1000),
+            proxy,
+        );
+        actor
+            .handle_event(app_focus_event("firefox", Uid(1000)))
+            .await;
+        assert_eq!(
+            recorder.lock().expect("notify recorder").clone(),
+            vec![(
+                "Usage limit reached".to_string(),
+                "firefox has exceeded its usage threshold.".to_string(),
+            )]
+        );
+
+        // Delivery recorded the throttle: same-day re-evaluation is due no more.
+        actor
+            .handle_event(app_focus_event("firefox", Uid(1000)))
+            .await;
+        assert_eq!(recorder.lock().expect("notify recorder").len(), 1);
+
+        // Next clock day: due again.
         actor.clock.advance(Duration::hours(25));
         actor
             .handle_event(app_focus_event("firefox", Uid(1000)))
             .await;
-        assert_eq!(actor.platform.notify_calls(), 2);
+        assert_eq!(recorder.lock().expect("notify recorder").len(), 2);
+    }
+
+    /// Given a Notify domain policy over threshold and no registered
+    /// bridge, when the domain is evaluated, then the notification is
+    /// dropped WITHOUT recording the daily throttle: registering a
+    /// fake bridge (through the real `RegisterBridge`) afterwards
+    /// lets the same-day re-evaluation deliver exactly once.
+    #[tokio::test]
+    async fn domain_notify_routes_to_registered_bridge_and_records_throttle_on_delivery() {
+        use crate::blocking::test_support::{setup_with_bridge_registry, spawn_private_bus};
+
+        let Some(bus) = spawn_private_bus() else {
+            eprintln!(
+                "skipping domain_notify_routes_to_registered_bridge_and_records_throttle_on_delivery: dbus-daemon not available"
+            );
+            return;
+        };
+        let bridge_registry = Arc::new(RwLock::new(crate::dbus::BridgeRegistry::new()));
+        let (_tmp, pool, mut actor, _rx, blocked_domains) =
+            setup_with_bridge_registry(bridge_registry.clone()).await;
+        let uid = live_test_uid();
+        actor
+            .policy_repo
+            .create(
+                domain_input("example.com", Effect::Notify, 100, 1),
+                uid,
+                uid,
+            )
+            .await
+            .expect("create domain Notify policy");
+        let focus_event = PlatformEvent::DomainFocus {
+            uid,
+            domain: DomainPattern::new("example.com").unwrap(),
+        };
+        actor.handle_event(focus_event.clone()).await;
+        actor.clock.advance(Duration::seconds(61));
+
+        // Over threshold with no bridge registered: drop, no record.
+        actor.handle_event(focus_event.clone()).await;
+
+        let recorder: NotifyRecorder = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let server = serve_fake_bridge(
+            bus.address(),
+            "example.com",
+            recorder.clone(),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .await;
+        let (_daemon_conn, _events) =
+            serve_daemon_interface(bus.address(), &actor, &pool, blocked_domains).await;
+        register_fake_bridge(&server).await;
+        assert!(bridge_registry.read().await.contains_uid(&uid));
+
+        // Same-day re-evaluation now delivers through the bridge.
+        actor.handle_event(focus_event.clone()).await;
+        assert_eq!(
+            recorder.lock().expect("notify recorder").clone(),
+            vec![(
+                "Usage limit reached".to_string(),
+                "example.com has exceeded its usage threshold.".to_string(),
+            )]
+        );
+
+        // Delivery recorded the throttle: no second same-day delivery.
+        actor.handle_event(focus_event).await;
+        assert_eq!(recorder.lock().expect("notify recorder").len(), 1);
+    }
+
+    /// Given registered fake plugin and bridge whose `NotifyUser`
+    /// both reply with a D-Bus error, when Notify policies are over
+    /// threshold, then each attempt is recorded by the fake but the
+    /// daemon records NO daily throttle: the next evaluation
+    /// re-attempts delivery on both sides (attempt counts climb),
+    /// focus/domain tracking and block state are otherwise
+    /// unaffected, and once the fakes stop erroring a delivery
+    /// succeeds and only then is the throttle recorded.
+    #[tokio::test]
+    async fn notify_user_error_replies_retry_without_recording_throttle() {
+        use crate::blocking::test_support::{
+            manager_proxy_at, setup_with_bridge_registry, spawn_private_bus,
+        };
+        use crate::platform::Platform;
+
+        let Some(bus) = spawn_private_bus() else {
+            eprintln!(
+                "skipping notify_user_error_replies_retry_without_recording_throttle: dbus-daemon not available"
+            );
+            return;
+        };
+        let plugin_recorder: NotifyRecorder = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let plugin_fail = Arc::new(AtomicBool::new(true));
+        let _plugin_server =
+            serve_fake_plugin(bus.address(), plugin_recorder.clone(), plugin_fail.clone()).await;
+        let Some(plugin_proxy) = manager_proxy_at(bus.address()).await else {
+            eprintln!(
+                "skipping notify_user_error_replies_retry_without_recording_throttle: cannot build manager proxy"
+            );
+            return;
+        };
+        let bridge_recorder: NotifyRecorder = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let bridge_fail = Arc::new(AtomicBool::new(true));
+        let bridge_registry = Arc::new(RwLock::new(crate::dbus::BridgeRegistry::new()));
+        let (_tmp, pool, mut actor, _rx, blocked_domains) =
+            setup_with_bridge_registry(bridge_registry.clone()).await;
+        let bridge_server = serve_fake_bridge(
+            bus.address(),
+            "example.com",
+            bridge_recorder.clone(),
+            bridge_fail.clone(),
+        )
+        .await;
+        let (_daemon_conn, _events) =
+            serve_daemon_interface(bus.address(), &actor, &pool, blocked_domains).await;
+        register_fake_bridge(&bridge_server).await;
+        let live_uid = live_test_uid();
+        assert!(bridge_registry.read().await.contains_uid(&live_uid));
+
+        // App side: plugin registered but erroring.
+        create_app_policy(&actor, "firefox", Effect::Notify, 100, 1).await;
+        seed_app_usage(&actor, &pool, "firefox", &["1970-01-12"]).await;
+        actor.platform.registry().write().await.register(
+            PluginInstanceId::new("fake-plugin"),
+            Uid(1000),
+            plugin_proxy,
+        );
+        actor
+            .handle_event(app_focus_event("firefox", Uid(1000)))
+            .await;
+        assert_eq!(plugin_recorder.lock().expect("notify recorder").len(), 1);
+        // Error recorded no throttle: the re-evaluation re-attempts.
+        actor
+            .handle_event(app_focus_event("firefox", Uid(1000)))
+            .await;
+        assert_eq!(plugin_recorder.lock().expect("notify recorder").len(), 2);
+        let blocked_apps = actor.blocked_apps.read().await;
+        assert!(
+            blocked_apps
+                .get(&Uid(1000))
+                .is_none_or(|per_user| per_user.is_empty()),
+            "Notify error must not block the app"
+        );
+        drop(blocked_apps);
+        // Errors stop: delivery succeeds, and only then is the
+        // throttle recorded (same-day re-evaluation does not retry).
+        plugin_fail.store(false, Ordering::SeqCst);
+        actor
+            .handle_event(app_focus_event("firefox", Uid(1000)))
+            .await;
+        assert_eq!(plugin_recorder.lock().expect("notify recorder").len(), 3);
+        actor
+            .handle_event(app_focus_event("firefox", Uid(1000)))
+            .await;
+        assert_eq!(plugin_recorder.lock().expect("notify recorder").len(), 3);
+
+        // Domain side: bridge registered but erroring.
+        actor
+            .policy_repo
+            .create(
+                domain_input("example.com", Effect::Notify, 100, 1),
+                live_uid,
+                live_uid,
+            )
+            .await
+            .expect("create domain Notify policy");
+        let focus_event = PlatformEvent::DomainFocus {
+            uid: live_uid,
+            domain: DomainPattern::new("example.com").unwrap(),
+        };
+        actor.handle_event(focus_event.clone()).await;
+        actor.clock.advance(Duration::seconds(61));
+        actor.handle_event(focus_event.clone()).await;
+        assert_eq!(bridge_recorder.lock().expect("notify recorder").len(), 1);
+        // Error recorded no throttle: the re-evaluation re-attempts.
+        actor.handle_event(focus_event.clone()).await;
+        assert_eq!(bridge_recorder.lock().expect("notify recorder").len(), 2);
+        assert!(
+            actor.current_domains.contains_key(&live_uid),
+            "Notify error must not disturb domain tracking"
+        );
+        let blocked_domains = actor.blocked_domains.read().await;
+        assert!(
+            blocked_domains
+                .get(&live_uid)
+                .is_none_or(|per_user| per_user.is_empty()),
+            "Notify error must not block the domain"
+        );
+        drop(blocked_domains);
+        bridge_fail.store(false, Ordering::SeqCst);
+        actor.handle_event(focus_event.clone()).await;
+        assert_eq!(
+            bridge_recorder.lock().expect("notify recorder").clone(),
+            vec![
+                (
+                    "Usage limit reached".to_string(),
+                    "example.com has exceeded its usage threshold.".to_string(),
+                );
+                3
+            ]
+        );
+        actor.handle_event(focus_event).await;
+        assert_eq!(bridge_recorder.lock().expect("notify recorder").len(), 3);
     }
 
     /// Given a tracked Focus and no registered plugin, when the
@@ -1376,14 +1623,36 @@ mod tests {
         }
     }
 
+    /// Shared recorder for `NotifyUser(title, body)` calls a fake
+    /// plugin/bridge receives.
+    type NotifyRecorder = Arc<std::sync::Mutex<Vec<(String, String)>>>;
+
     /// Fake bridge object server: answers `GetCurrentDomain` with a
-    /// fixed Focus payload and emits no signal ever.
+    /// fixed Focus payload, records `NotifyUser` calls, and emits no
+    /// signal ever.
     struct FakeBridge {
         domain: String,
+        notify_calls: NotifyRecorder,
+        /// When true, `NotifyUser` replies with a D-Bus error after
+        /// recording the attempt (error-path tests flip this live).
+        fail_notify: Arc<AtomicBool>,
     }
 
     #[zbus::interface(name = "org.wellbeing.v1.Bridge")]
     impl FakeBridge {
+        async fn notify_user(&self, title: String, body: String) -> Result<(), zbus::fdo::Error> {
+            self.notify_calls
+                .lock()
+                .expect("notify recorder")
+                .push((title, body));
+            if self.fail_notify.load(Ordering::SeqCst) {
+                return Err(zbus::fdo::Error::Failed(
+                    "NotifyUser unavailable (fake bridge)".to_string(),
+                ));
+            }
+            Ok(())
+        }
+
         async fn get_current_domain(&self) -> zvariant::OwnedValue {
             // The daemon proxy reads an `OwnedValue`, so the reply is
             // a Variant wrapping the `(usu)` struct — the same wire
@@ -1418,13 +1687,20 @@ mod tests {
             .expect("connect to private bus")
     }
 
-    async fn serve_fake_bridge(address: &str, domain: &str) -> zbus::Connection {
+    async fn serve_fake_bridge(
+        address: &str,
+        domain: &str,
+        notify_calls: NotifyRecorder,
+        fail_notify: Arc<AtomicBool>,
+    ) -> zbus::Connection {
         let conn = connect_at(address).await;
         conn.object_server()
             .at(
                 BRIDGE_OBJECT_PATH,
                 FakeBridge {
                     domain: domain.to_string(),
+                    notify_calls,
+                    fail_notify,
                 },
             )
             .await
@@ -1432,6 +1708,52 @@ mod tests {
         conn.request_name(BRIDGE_INTERFACE)
             .await
             .expect("own bridge name");
+        conn
+    }
+
+    /// Fake plugin object server: records every `NotifyUser` call.
+    struct FakePlugin {
+        notify_calls: NotifyRecorder,
+        /// When true, `NotifyUser` replies with a D-Bus error after
+        /// recording the attempt (error-path tests flip this live).
+        fail_notify: Arc<AtomicBool>,
+    }
+
+    #[zbus::interface(name = "org.wellbeing.v1.Manager")]
+    impl FakePlugin {
+        async fn notify_user(&self, title: String, body: String) -> Result<(), zbus::fdo::Error> {
+            self.notify_calls
+                .lock()
+                .expect("notify recorder")
+                .push((title, body));
+            if self.fail_notify.load(Ordering::SeqCst) {
+                return Err(zbus::fdo::Error::Failed(
+                    "NotifyUser unavailable (fake plugin)".to_string(),
+                ));
+            }
+            Ok(())
+        }
+    }
+
+    async fn serve_fake_plugin(
+        address: &str,
+        notify_calls: NotifyRecorder,
+        fail_notify: Arc<AtomicBool>,
+    ) -> zbus::Connection {
+        let conn = connect_at(address).await;
+        conn.object_server()
+            .at(
+                MANAGER_OBJECT_PATH,
+                FakePlugin {
+                    notify_calls,
+                    fail_notify,
+                },
+            )
+            .await
+            .expect("serve fake plugin");
+        conn.request_name(MANAGER_INTERFACE)
+            .await
+            .expect("own manager name");
         conn
     }
 
@@ -1520,7 +1842,13 @@ mod tests {
         let bridge_registry = Arc::new(RwLock::new(crate::dbus::BridgeRegistry::new()));
         let (_tmp, _pool, mut actor, _rx, blocked_domains) =
             setup_with_bridge_registry(bridge_registry.clone()).await;
-        let server = serve_fake_bridge(bus.address(), "example.com").await;
+        let server = serve_fake_bridge(
+            bus.address(),
+            "example.com",
+            Arc::new(std::sync::Mutex::new(Vec::new())),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .await;
         let (_daemon_conn, _events) =
             serve_daemon_interface(bus.address(), &actor, &_pool, blocked_domains).await;
         register_fake_bridge(&server).await;
@@ -1559,7 +1887,15 @@ mod tests {
         let bridge_registry = Arc::new(RwLock::new(crate::dbus::BridgeRegistry::new()));
         let (_tmp, pool, mut actor, _rx, blocked_domains) =
             setup_with_bridge_registry(bridge_registry.clone()).await;
-        let mut server = Some(serve_fake_bridge(bus.address(), "example.com").await);
+        let mut server = Some(
+            serve_fake_bridge(
+                bus.address(),
+                "example.com",
+                Arc::new(std::sync::Mutex::new(Vec::new())),
+                Arc::new(AtomicBool::new(false)),
+            )
+            .await,
+        );
         let (_daemon_conn, mut events) =
             serve_daemon_interface(bus.address(), &actor, &pool, blocked_domains).await;
         register_fake_bridge(server.as_ref().expect("fake bridge connection")).await;

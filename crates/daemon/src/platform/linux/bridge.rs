@@ -35,6 +35,11 @@ pub trait BridgeManager {
     /// struct format as the `DomainEvent` signal. The client should use
     /// [`parse_domain_event_payload`] to decode the value.
     fn get_current_domain(&self) -> zbus::Result<OwnedValue>;
+
+    /// Ask the bridge to display a notification (`title`, `body`) to
+    /// the user of this session. No return payload; failure to
+    /// display is a D-Bus error reply.
+    fn notify_user(&self, title: &str, body: &str) -> zbus::Result<()>;
 }
 
 /// Parse one `DomainEvent` payload into a [`PlatformEvent`].
@@ -76,8 +81,9 @@ pub enum ProbeOutcome {
     Unreachable,
 }
 
-/// Client wrapper querying one bridge's current domain via
-/// `GetCurrentDomain`; mirror of `ManagerClient::current_focus`.
+/// Client wrapper for one bridge: queries its current domain via
+/// `GetCurrentDomain` and asks it to display notifications via
+/// `NotifyUser`; mirror of `ManagerClient`.
 pub struct BridgeProbeClient {
     uid: Uid,
     proxy: BridgeManagerProxy<'static>,
@@ -104,6 +110,13 @@ impl BridgeProbeClient {
                 ProbeOutcome::Unreachable
             }
         }
+    }
+
+    /// Ask the bridge to display a notification via its `NotifyUser`
+    /// method. The error is returned (not swallowed) so the caller
+    /// can tell delivery failed and skip its throttle record.
+    pub async fn notify_user(&self, title: &str, body: &str) -> zbus::Result<()> {
+        self.proxy.notify_user(title, body).await
     }
 }
 

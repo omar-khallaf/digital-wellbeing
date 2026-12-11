@@ -439,12 +439,12 @@ async fn open_connections(link: &LinkState) {
     }
 }
 
-async fn export_on_both(link: &LinkState, focused: &SharedFocusedState) {
+async fn export_on_both(link: &Arc<LinkState>, focused: &SharedFocusedState) {
     for kind in [BusKind::System, BusKind::Session] {
         let Some(conn) = link.connection_for(kind) else {
             continue;
         };
-        let service = BridgeService::new(focused.clone());
+        let service = BridgeService::new(focused.clone(), link.clone());
         match conn.object_server().at(BRIDGE_OBJECT_PATH, service).await {
             Ok(_) => info!(?kind, "exported Bridge interface"),
             Err(e) => warn!(?kind, error = %e, "Bridge interface export failed"),

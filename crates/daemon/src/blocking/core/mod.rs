@@ -24,7 +24,7 @@ use chrono::{Datelike, Timelike};
 use futures::stream::{FuturesUnordered, StreamExt};
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
-use tracing::{debug, error, info};
+use tracing::{debug, error, info, warn};
 
 use wellbeing_core::*;
 
@@ -731,6 +731,58 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
             .insert((uid, policy_id, subject), now.date_naive());
     }
 
+    /// Deliver an app notification through the plugin registered for
+    /// `uid` (its `NotifyUser` method). Returns false — the caller
+    /// must not record the throttle — when no plugin is registered
+    /// (drop: a notification with no session agent has no use) or
+    /// the call fails, so the next evaluation retries.
+    async fn notify_app_user(&self, uid: Uid, title: &str, body: &str) -> bool {
+        let reg = self.platform.registry();
+        let proxy = {
+            let guard = reg.read().await;
+            guard.focus_proxy_for_uid(uid)
+        };
+        let Some((uid, proxy)) = proxy else {
+            warn!(?uid, "no plugin registered for app notification — dropping");
+            return false;
+        };
+        let client = ManagerClient::new(uid, proxy);
+        match client.notify_user(title, body).await {
+            Ok(()) => true,
+            Err(e) => {
+                warn!(?uid, error = %e, "plugin NotifyUser failed — dropping app notification");
+                false
+            }
+        }
+    }
+
+    /// Deliver a domain notification through the bridge registered
+    /// for `uid` (its `NotifyUser` method). Returns false — the
+    /// caller must not record the throttle — when no bridge is
+    /// registered (drop) or the call fails, so the next evaluation
+    /// retries.
+    async fn notify_domain_user(&self, uid: Uid, title: &str, body: &str) -> bool {
+        let entry = {
+            let guard = self.bridge_registry.read().await;
+            guard.domain_proxy_for_uid(uid)
+        };
+        let Some((_instance_id, proxy)) = entry else {
+            warn!(
+                ?uid,
+                "no bridge registered for domain notification — dropping"
+            );
+            return false;
+        };
+        let client = BridgeProbeClient::new(uid, proxy);
+        match client.notify_user(title, body).await {
+            Ok(()) => true,
+            Err(e) => {
+                warn!(?uid, error = %e, "bridge NotifyUser failed — dropping domain notification");
+                false
+            }
+        }
+    }
+
     /// Category discriminants for (uid, app), cached until the owner
     /// invalidates. `None` on fetch error: the caller falls back to an
     /// empty category list for this evaluation only and must not cache
@@ -930,19 +982,21 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
             "evaluate_single_app: evaluate() returned"
         );
 
-        // Handle Notify effects (non-terminating) — fire-and-forget,
-        // throttled to once per (uid, policy, app) per day.
+        // Handle Notify effects (non-terminating) via the uid's
+        // plugin, throttled to once per (uid, policy, app) per day.
+        // The throttle is recorded only on delivery (see
+        // `notify_app_user`), so a drop retries at the next evaluation.
         for (notify_id, _effect) in &result.notifies {
             let subject = NotifySubject::App(app_class.clone());
             if !self.notify_due(uid, *notify_id, &subject, now).await {
                 continue;
             }
             let body = format!("{} has exceeded its usage threshold.", app_class);
-            match self.platform.notify("Usage limit reached", &body).await {
-                Ok(()) => self.record_notify(uid, *notify_id, subject, now).await,
-                Err(e) => {
-                    tracing::warn!(%app_class, error = %e, "Failed to send notification")
-                }
+            if self
+                .notify_app_user(uid, "Usage limit reached", &body)
+                .await
+            {
+                self.record_notify(uid, *notify_id, subject, now).await;
             }
         }
 
@@ -1386,9 +1440,11 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
                 continue;
             }
             let body = format!("{} has exceeded its usage threshold.", domain);
-            match self.platform.notify("Usage limit reached", &body).await {
-                Ok(()) => self.record_notify(uid, *notify_id, subject, now).await,
-                Err(e) => tracing::warn!(%domain, error = %e, "Failed to send notification"),
+            if self
+                .notify_domain_user(uid, "Usage limit reached", &body)
+                .await
+            {
+                self.record_notify(uid, *notify_id, subject, now).await;
             }
         }
         if let Some((policy_id, ref effect)) = result.terminating {

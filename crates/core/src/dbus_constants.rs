@@ -62,6 +62,13 @@ pub const PING_BRIDGE_METHOD: &str = "PingBridge";
 /// mirroring the plugin's `GetFocusState` probe.
 pub const GET_CURRENT_DOMAIN_METHOD: &str = "GetCurrentDomain";
 
+/// Asks the session agent for a uid to display a notification: title
+/// and body strings, no return payload (failure is a D-Bus error
+/// reply). Both the plugin (`Manager` interface) and the browser
+/// bridge (`Bridge` interface) expose this same member name; the
+/// distinct interfaces disambiguate which agent receives the call.
+pub const NOTIFY_USER_METHOD: &str = "NotifyUser";
+
 /// Returns policies for the calling user.
 pub const LIST_POLICIES_METHOD: &str = "ListPolicies";
 
@@ -308,6 +315,9 @@ mod tests {
     fn bridge_contract_constants_match_roadmap() {
         assert_eq!(BRIDGE_INTERFACE, "org.wellbeing.v1.Bridge");
         assert_eq!(GET_CURRENT_DOMAIN_METHOD, "GetCurrentDomain");
+        // One member name shared by both session-agent interfaces.
+        assert_eq!(NOTIFY_USER_METHOD, "NotifyUser");
+        assert_ne!(MANAGER_INTERFACE, BRIDGE_INTERFACE);
         assert_eq!(DOMAIN_EVENT_SIGNAL, "DomainEvent");
         assert_eq!(DOMAIN_EVENT_STRUCT_SIGNATURE, "(usu)");
         assert_eq!(DOMAIN_EVENT_TAG_FOCUS, 0);

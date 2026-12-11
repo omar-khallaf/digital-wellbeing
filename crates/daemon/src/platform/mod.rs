@@ -66,12 +66,6 @@ pub enum PlatformEvent {
 pub trait Platform: Send + Sync + 'static {
     type EventStream: Stream<Item = PlatformEvent> + Send + 'static;
 
-    fn notify(
-        &self,
-        title: &str,
-        body: &str,
-    ) -> impl std::future::Future<Output = anyhow::Result<()>> + Send;
-
     fn registry(&self) -> Arc<RwLock<PluginRegistry>>;
 }
 
