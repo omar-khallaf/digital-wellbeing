@@ -229,7 +229,12 @@ impl DaemonInterface {
         // inline forwarding would block the RegisterBridge reply.
         let ev_rx = {
             let reg = self.bridge_registry.read().await;
-            reg.subscribe_domain_events(&instance_clone, &self.tokio_handle)
+            reg.subscribe_domain_events(
+                &instance_clone,
+                &self.tokio_handle,
+                self.bridge_registry.clone(),
+                conn.clone(),
+            )
         };
 
         if let Some(ev_rx) = ev_rx {

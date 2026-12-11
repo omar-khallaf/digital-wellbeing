@@ -49,6 +49,25 @@ pub struct DaemonInterfaceConfig {
     pub policy_tx: mpsc::Sender<InternalEvent>,
 }
 
+/// `NameOwnerChanged` source for bridge-disconnect detection (mirror of
+/// the watchdog's fdo proxy). zbus signal streams addressed to a unique
+/// name do not end when that peer disconnects, so the forwarding loop
+/// also watches the bridge unique name's owner changes directly.
+#[zbus::proxy(
+    default_service = "org.freedesktop.DBus",
+    default_path = "/org/freedesktop/DBus",
+    interface = "org.freedesktop.DBus"
+)]
+trait DBusFdo {
+    #[zbus(signal)]
+    fn name_owner_changed(
+        &self,
+        name: String,
+        old_owner: String,
+        new_owner: String,
+    ) -> zbus::Result<()>;
+}
+
 /// One registered bridge: authenticated uid plus its D-Bus proxy.
 struct BridgeClient {
     uid: Uid,
@@ -129,19 +148,45 @@ impl BridgeRegistry {
     }
 
     /// Subscribe to a bridge's `DomainEvent` signals, parsed into
-    /// [`PlatformEvent`]s. When the stream ends (bridge gone), a final
+    /// [`PlatformEvent`]s. When the stream ends (bridge gone) or the
+    /// bridge's unique name disappears from the bus, a final
     /// `DomainUnfocus` is synthesized so the enforcer flushes usage.
+    /// `registry_handle` lets the forwarding task fence owner-gone
+    /// synthesis for instances a newer bridge has replaced.
     pub fn subscribe_domain_events(
         &self,
         instance_id: &PluginInstanceId,
         handle: &tokio::runtime::Handle,
+        registry_handle: Arc<RwLock<BridgeRegistry>>,
+        connection: zbus::Connection,
     ) -> Option<tokio::sync::mpsc::Receiver<PlatformEvent>> {
         let client = self.clients.get(instance_id)?;
         let proxy = client.proxy.clone();
         let uid = client.uid;
+        let watched_name = instance_id.as_str().to_owned();
+        let instance_id = instance_id.clone();
         let (tx, rx) = tokio::sync::mpsc::channel::<PlatformEvent>(256);
         handle.spawn(async move {
-            forward_domain_events(proxy.receive_domain_event().await, tx, uid).await;
+            let owner_result = match DBusFdoProxy::new(&connection).await {
+                // Arg0 filter at the bus: only this bridge unique
+                // name's owner changes reach the loop; the in-loop
+                // classify on signal args stays as defense-in-depth.
+                Ok(fdo) => {
+                    fdo.receive_name_owner_changed_with_args(&[(0, watched_name.as_str())])
+                        .await
+                }
+                Err(e) => Err(e),
+            };
+            forward_domain_events(
+                proxy.receive_domain_event().await,
+                owner_result,
+                tx,
+                uid,
+                watched_name,
+                registry_handle,
+                instance_id,
+            )
+            .await;
         });
         Some(rx)
     }
@@ -153,14 +198,47 @@ impl Default for BridgeRegistry {
     }
 }
 
+/// Whether a `NameOwnerChanged` triple means the watched bridge unique
+/// name disappeared: name and old owner are the watched name and the
+/// new owner is empty. Pure mirror of the bridge crate's
+/// `classify_owner_change` precedent, narrowed to the gone arm.
+fn bridge_owner_gone(watched: &str, name: &str, old_owner: &str, new_owner: &str) -> bool {
+    name == watched && old_owner == watched && new_owner.is_empty()
+}
+
+/// Whether `instance_id` is still the registry's current bridge for
+/// `uid` (replacement fence for owner-gone synthesis).
+async fn bridge_still_current(
+    registry: &Arc<RwLock<BridgeRegistry>>,
+    uid: Uid,
+    instance_id: &PluginInstanceId,
+) -> bool {
+    registry.read().await.instance_for_uid(uid).as_ref() == Some(instance_id)
+}
+
 /// Forward one bridge's `DomainEvent` stream into the platform channel.
 /// A subscribe failure synthesizes `DomainUnfocus` exactly like
 /// stream-end, so a bridge that cannot be subscribed still flushes any
 /// tracked domain instead of accruing through a dead subscription.
+/// The bridge unique name's owner disappearing ends the loop the same
+/// way — fenced: if a newer instance replaced this one for the uid,
+/// the loop ends WITHOUT synthesis so the new bridge's tracked domain
+/// survives. Exactly one synthesis per forwarding run: subscribe
+/// failure returns early, every other exit falls through to the single
+/// post-loop send; tx then drops, ending the caller's forwarder (which
+/// runs the guarded unregister cleanup exactly once).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "forwarding context is threaded explicitly; a config struct would hide the wiring"
+)]
 async fn forward_domain_events(
     stream_result: zbus::Result<DomainEventStream>,
+    owner_result: zbus::Result<NameOwnerChangedStream>,
     tx: mpsc::Sender<PlatformEvent>,
     uid: Uid,
+    watched_name: String,
+    registry: Arc<RwLock<BridgeRegistry>>,
+    instance_id: PluginInstanceId,
 ) {
     let mut stream = match stream_result {
         Ok(s) => s,
@@ -170,15 +248,47 @@ async fn forward_domain_events(
             return;
         }
     };
-    while let Some(signal) = stream.next().await {
-        match signal.args() {
-            Ok(args) => {
-                if let Some(event) = parse_domain_event(args.tag, &args.domain, args.tab_id, uid) {
-                    tx.send(event).await.ok();
+    let mut owner_stream = match owner_result {
+        Ok(s) => Some(s),
+        Err(e) => {
+            tracing::warn!(?uid, error = %e, "bridge owner-watch subscribe failed; stream-end only");
+            None
+        }
+    };
+    loop {
+        tokio::select! {
+            maybe_signal = stream.next() => {
+                match maybe_signal {
+                    Some(signal) => match signal.args() {
+                        Ok(args) => {
+                            if let Some(event) = parse_domain_event(args.tag, &args.domain, args.tab_id, uid) {
+                                tx.send(event).await.ok();
+                            }
+                        }
+                        Err(e) => tracing::warn!(?uid, error = %e, "failed to deserialize DomainEvent args"),
+                    },
+                    None => break,
                 }
             }
-            Err(e) => {
-                tracing::warn!(?uid, error = %e, "failed to deserialize DomainEvent args");
+            maybe_owner = async {
+                match owner_stream.as_mut() {
+                    Some(s) => s.next().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                match maybe_owner {
+                    Some(owner) => match owner.args() {
+                        Ok(args) if bridge_owner_gone(&watched_name, &args.name, &args.old_owner, &args.new_owner) => {
+                            if bridge_still_current(&registry, uid, &instance_id).await {
+                                break;
+                            }
+                            return;
+                        }
+                        Ok(_) => {}
+                        Err(e) => tracing::warn!(?uid, error = %e, "failed to deserialize NameOwnerChanged args"),
+                    },
+                    None => owner_stream = None,
+                }
             }
         }
     }
@@ -304,13 +414,34 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(1);
         forward_domain_events(
             Err(zbus::Error::Failure("subscribe failed".into())),
+            Err(zbus::Error::Failure("owner watch failed".into())),
             tx,
             Uid(1000),
+            ":1.42".to_owned(),
+            Arc::new(RwLock::new(BridgeRegistry::new())),
+            PluginInstanceId::new(":1.42"),
         )
         .await;
         assert!(matches!(
             rx.recv().await,
             Some(PlatformEvent::DomainUnfocus { uid: Uid(1000) })
         ));
+    }
+
+    // Given the watched bridge unique name with old owner set and new
+    // owner empty, When classified, Then the bridge is gone.
+    #[test]
+    fn bridge_owner_gone_match_and_gone_fires() {
+        assert!(bridge_owner_gone(":1.42", ":1.42", ":1.42", ""));
+    }
+
+    // Given a different name, a replacement owner, or a different old
+    // owner, When classified, Then the watched bridge is not gone.
+    #[test]
+    fn bridge_owner_gone_other_shapes_do_not_fire() {
+        assert!(!bridge_owner_gone(":1.42", ":1.99", ":1.99", ""));
+        assert!(!bridge_owner_gone(":1.42", ":1.42", ":1.42", ":1.43"));
+        assert!(!bridge_owner_gone(":1.42", ":1.42", "", ":1.42"));
+        assert!(!bridge_owner_gone(":1.42", ":1.42", ":1.43", ""));
     }
 }

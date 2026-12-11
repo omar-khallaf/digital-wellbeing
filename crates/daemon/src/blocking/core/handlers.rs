@@ -1251,13 +1251,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tick_probe_live_failure_unregisters_and_forgets() {
+    async fn bridge_disconnect_live_unregisters_and_forgets_domain() {
         use crate::blocking::test_support::{setup_with_bridge_registry, spawn_private_bus};
         // Given a tracked domain seeded via a real DomainEvent signal
         // from the fake bridge.
         let Some(bus) = spawn_private_bus() else {
             eprintln!(
-                "skipping tick_probe_live_failure_unregisters_and_forgets: dbus-daemon not available"
+                "skipping bridge_disconnect_live_unregisters_and_forgets_domain: dbus-daemon not available"
             );
             return;
         };
@@ -1279,10 +1279,10 @@ mod tests {
         .await;
         assert!(actor.current_domains.contains_key(&uid));
 
-        // When the fake bridge connection drops, the clock passes
-        // the age bound, and the tick probes, Then the instance is
-        // unregistered (generation-checked) and the domain flushed +
-        // forgotten.
+        // When the fake bridge disconnects, Then owner-watch
+        // synthesizes DomainUnfocus and the forwarder cleanup
+        // unregisters the instance; the tick then fail-opens with
+        // no tracked entry left to accrue.
         server
             .take()
             .expect("fake bridge connection")
@@ -1290,6 +1290,23 @@ mod tests {
             .await
             .expect("close fake bridge connection");
         actor.clock.advance(Duration::minutes(6));
+        // Owner-watch synthesizes DomainUnfocus on disconnect; the
+        // production actor loop pumps it immediately, this harness
+        // pumps it here (at the advanced clock, keeping the elapsed
+        // flush assertion below meaningful).
+        for _ in 0..50 {
+            match tokio::time::timeout(std::time::Duration::from_millis(200), events.recv()).await {
+                Ok(Some(event)) => {
+                    let is_unfocus =
+                        matches!(event, PlatformEvent::DomainUnfocus { uid: u } if u == uid);
+                    actor.handle_event(event).await;
+                    if is_unfocus {
+                        break;
+                    }
+                }
+                _ => continue,
+            }
+        }
         actor
             .handle_internal_event(InternalEvent::Flush(None), "test tick")
             .await;
