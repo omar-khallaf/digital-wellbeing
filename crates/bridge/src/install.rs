@@ -1,5 +1,5 @@
 //! `wellbeing-bridge install`: per-user native-messaging manifest
-//! installation (the Rust port of the former shell helper).
+//! installation.
 //!
 //! Refusals print `wellbeing-bridge install: error: <msg>` to stderr
 //! and exit 1; clap-level errors (missing values, unknown arguments)
@@ -66,9 +66,6 @@ pub fn run(args: InstallArgs) -> Result<(), InstallError> {
         ));
     }
     let home = discovery::home_directory()?;
-    if args.brave_flatpak {
-        println!("note: --brave-flatpak is deprecated; use --flatpak com.brave.Browser");
-    }
     let selection = BrowserSelection::from_args(&args);
     reject_orphan_flatpak_options(&selection, &args)?;
     let flatpak_target = selection.flatpak_app_id.as_ref().map(|app_id| {

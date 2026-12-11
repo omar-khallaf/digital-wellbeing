@@ -1,8 +1,8 @@
 //! Clap argument definitions for `wellbeing-bridge install` and the
 //! post-parse selections/validations that clap cannot express:
-//! browser selector defaulting, the deprecated `--brave-flatpak`
-//! alias, orphan `--flatpak-*` rejection, and Flatpak target
-//! resolution (known app-id map, subdir/scheme safety rules).
+//! browser selector defaulting, orphan `--flatpak-*` rejection,
+//! and Flatpak target resolution (known app-id map, subdir/scheme
+//! safety rules).
 
 use std::path::PathBuf;
 
@@ -36,10 +36,6 @@ pub struct InstallArgs {
     /// Flatpaks are refused: find an app id with `flatpak list`.
     #[arg(long, value_name = "APP_ID", help_heading = "Browser to install for")]
     pub flatpak: Option<String>,
-
-    /// Deprecated alias for --flatpak com.brave.Browser.
-    #[arg(long = "brave-flatpak", hide = true)]
-    pub brave_flatpak: bool,
 
     /// Bridge binary the manifests point at (auto-detected: this one).
     ///
@@ -148,10 +144,7 @@ pub(crate) struct BrowserSelection {
 
 impl BrowserSelection {
     pub(crate) fn from_args(args: &InstallArgs) -> Self {
-        let flatpak_app_id = args
-            .flatpak
-            .clone()
-            .or_else(|| args.brave_flatpak.then(|| "com.brave.Browser".to_owned()));
+        let flatpak_app_id = args.flatpak.clone();
         let selector_seen = args.chrome || args.firefox || args.brave || flatpak_app_id.is_some();
         let (chrome, firefox) = if selector_seen {
             (args.chrome, args.firefox)
@@ -236,8 +229,7 @@ fn validate_extensions_scheme(raw: &str) -> Result<String, InstallError> {
     Ok(raw.to_owned())
 }
 
-/// Resolve (subdir, scheme) for a --flatpak app id, mirroring the
-/// shell helper's refusals and notes.
+/// Resolve (subdir, scheme) for a `--flatpak` app id.
 pub(crate) fn resolve_flatpak_target(
     app_id: &str,
     config_subdir_arg: Option<&str>,
@@ -289,7 +281,7 @@ pub(crate) fn resolve_flatpak_target(
 }
 
 /// The orphan `--flatpak-*` refusal: subdir/scheme flags without a
-/// flatpak target (explicit or via the deprecated alias).
+/// flatpak target.
 pub(crate) fn reject_orphan_flatpak_options(
     selection: &BrowserSelection,
     args: &InstallArgs,
@@ -332,31 +324,6 @@ mod tests {
     }
 
     #[test]
-    fn brave_flatpak_alias_defaults_to_brave_app_id() {
-        let mut flags = args();
-        flags.brave_flatpak = true;
-        let selection = BrowserSelection::from_args(&flags);
-        assert_eq!(
-            selection.flatpak_app_id.as_deref(),
-            Some("com.brave.Browser")
-        );
-        assert!(!selection.chrome && !selection.firefox);
-    }
-
-    #[test]
-    fn explicit_flatpak_wins_over_alias_either_order() {
-        let mut flags = args();
-        flags.brave_flatpak = true;
-        flags.flatpak = Some("org.chromium.Chromium".to_owned());
-        assert_eq!(
-            BrowserSelection::from_args(&flags)
-                .flatpak_app_id
-                .as_deref(),
-            Some("org.chromium.Chromium")
-        );
-    }
-
-    #[test]
     fn orphan_flatpak_options_refused_without_flatpak() {
         let mut flags = args();
         flags.firefox = true;
@@ -364,15 +331,6 @@ mod tests {
         let selection = BrowserSelection::from_args(&flags);
         let error = reject_orphan_flatpak_options(&selection, &flags).expect_err("orphan dies");
         assert!(error.to_string().contains("require --flatpak"), "{error}");
-    }
-
-    #[test]
-    fn alias_counts_as_flatpak_for_orphan_check() {
-        let mut flags = args();
-        flags.brave_flatpak = true;
-        flags.flatpak_config_subdir = Some("BraveSoftware/Brave-Browser".to_owned());
-        let selection = BrowserSelection::from_args(&flags);
-        assert!(reject_orphan_flatpak_options(&selection, &flags).is_ok());
     }
 
     #[test]

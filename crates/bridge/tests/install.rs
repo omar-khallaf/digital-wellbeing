@@ -1,5 +1,4 @@
-//! Integration port of the former shell helper suite
-//! (the former shell helper test suite): spawns the built
+//! Integration tests: spawns the built
 //! binary with temp HOME/XDG env, stub bridge/gui scripts that must
 //! never execute, and a stub `flatpak` recording argv. Script cases
 //! map to Rust tests by name in the module comments; the shell-only
@@ -311,10 +310,6 @@ fn help_text_is_plain_grouped_and_hides_internal_flags() {
     assert!(
         install_text.contains("Browser to install for"),
         "install help groups browser flags:\n{install_text}"
-    );
-    assert!(
-        !install_text.contains("--brave-flatpak"),
-        "deprecated alias hidden from help:\n{install_text}"
     );
     assert!(
         !install_text.contains("${"),
@@ -1767,65 +1762,6 @@ fn flatpak_unknown_id_default_scheme_note() {
     let text = stdout_text(&output);
     assert!(text.contains("defaults to chrome://extensions"), "{text}");
     assert!(text.contains("chrome://extensions"), "{text}");
-}
-
-#[test]
-fn flatpak_brave_alias_byte_identical_manifest() {
-    let fx = fixture();
-    let ext_src = fx.dir.path().join("fake-extension");
-    make_extension(&ext_src);
-    let farm_dir = fx.dir.path().join("farm");
-    fs::create_dir_all(&farm_dir).expect("farm dir");
-    let log = fx.dir.path().join("flatpak.log");
-    write_flatpak_stub(&farm_dir, &log, 0, 0);
-    let bridge = static_bridge_source(fx.dir.path());
-    let path_prefix = path_prepend(&farm_dir);
-    let alias_output = run_install(
-        Path::new(BIN),
-        &fx.home,
-        &[
-            "--brave-flatpak",
-            "--bridge",
-            bridge.to_str().unwrap(),
-            "--extension-dir",
-            ext_src.to_str().unwrap(),
-        ],
-        &[],
-        Some(&path_prefix),
-    );
-    assert!(
-        alias_output.status.success(),
-        "{}",
-        stderr_text(&alias_output)
-    );
-    assert!(
-        stdout_text(&alias_output)
-            .contains("--brave-flatpak is deprecated; use --flatpak com.brave.Browser"),
-        "{}",
-        stdout_text(&alias_output)
-    );
-    let manifest = flatpak_manifest_path(&fx.home, "com.brave.Browser", BRAVE_SUBDIR);
-    let alias_bytes = fs::read(&manifest).expect("alias manifest");
-    let generic_output = run_install(
-        Path::new(BIN),
-        &fx.home,
-        &[
-            "--flatpak",
-            "com.brave.Browser",
-            "--bridge",
-            bridge.to_str().unwrap(),
-            "--extension-dir",
-            ext_src.to_str().unwrap(),
-        ],
-        &[],
-        Some(&path_prefix),
-    );
-    assert!(
-        generic_output.status.success(),
-        "{}",
-        stderr_text(&generic_output)
-    );
-    assert_eq!(fs::read(&manifest).expect("generic manifest"), alias_bytes);
 }
 
 #[test]

@@ -17,7 +17,7 @@ pub(crate) const SERVE_LINK_NAME: &str = "wellbeing-bridge-serve";
 
 /// Strip trailing slashes (except for the root `/`) so the same
 /// directory yields the same ID string with or without a trailing
-/// slash — the normalization the shell helper applied before hashing.
+/// slash.
 pub(crate) fn strip_trailing_slashes(path: &Path) -> PathBuf {
     let mut text = path.to_string_lossy().into_owned();
     while text.len() > 1 && text.ends_with('/') {
@@ -75,8 +75,8 @@ fn desktop_quote_exec(value: &str) -> String {
 
 /// The Exec-line value for a gui path: double-quoted/escaped when the
 /// path contains whitespace or any of `"`, backtick, `$`, `\`;
-/// percent signs are always doubled. The shell helper left `%`
-/// unescaped; that gap is closed here.
+/// percent signs are always doubled, so `%` is not read as a desktop
+/// field code.
 pub(crate) fn desktop_exec_value(path: &str) -> String {
     let needs_quotes = path
         .chars()
@@ -275,8 +275,8 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     #[test]
-    fn known_vector_matches_shell_helper() {
-        // Observed from the shell helper (sha256sum of the path string).
+    fn known_vector_matches_documented_id() {
+        // Known vector: sha256 of the path string.
         assert_eq!(
             compute_extension_id(Path::new("/tmp/wellbeing-brave-test/extension")),
             "pmcgaejpldgkjmgijnepomknfnhkoich"
