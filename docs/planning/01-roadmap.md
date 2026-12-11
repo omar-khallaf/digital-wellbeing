@@ -299,7 +299,8 @@ and let the daemon subscribe.
       `~/.mozilla/native-messaging-hosts/` (per-user paths supersede the
       former `/etc/opt/chrome/...` example). Maps `com.wellbeing.bridge` to
       the absolute bridge binary path; the Firefox `allowed_extensions` id
-      matches `extension/firefox/manifest.json`'s gecko id.
+      matches the gecko id in the built Firefox manifest (set in
+      `extension/wxt.config.ts`; source in `extension/entrypoints/`).
 - [x] **Lifecycle:** The browser auto-starts the bridge on first
       `runtime.connectNative`. The bridge exits when the browser closes the
       port (stdin EOF ⇒ exit 0). Single instance per user: one bridge per
@@ -309,10 +310,13 @@ and let the daemon subscribe.
 
 ### G4 — Browser Extension (MV3 + Firefox)
 
-- [x] **Manifest V3 extension** (Chrome/Edge/Chromium): vanilla JS,
-      `extension/chromium/` (service worker + content script, no build step).
+- [x] **Manifest V3 extension** (Chrome/Edge/Chromium): vanilla JS
+      built with WXT from `extension/entrypoints/` (background service
+      worker + content script; built output packaged under
+      `share/wellbeing/extension/chromium`).
 - [x] **Firefox variant** (identical logic, `browser.*` namespace,
-      `extension/firefox/`).
+      built from the same entrypoints; packaged output under
+      `share/wellbeing/extension/firefox`).
 - [x] **Native messaging connection:**
       `chrome.runtime.connectNative("com.wellbeing.bridge")` — persistent
       port for bidirectional communication, exponential-backoff reconnect.

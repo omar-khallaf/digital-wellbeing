@@ -6,7 +6,11 @@ set -euo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd -- "$SCRIPT_DIR/../.." && pwd)
 INSTALLER="$SCRIPT_DIR/install.sh"
-FF_MANIFEST="$REPO_ROOT/extension/firefox/manifest.json"
+# Gecko ID source of truth is now the WXT config (the built Firefox
+# manifest under extension/.output/ is gitignored build output and
+# may not exist when this suite runs).
+FF_MANIFEST="$REPO_ROOT/extension/wxt.config.ts"
+FF_GECKO_ID=$(grep -o 'wellbeing-bridge@digital-wellbeing.khallaf.uk' "$FF_MANIFEST" | head -n 1)
 CHROME_ID="abcdefghijklmnopabcdefghijklmnop"
 
 WORK=$(mktemp -d)
@@ -89,10 +93,10 @@ run_helper_path_prefix() {
 
 assert_manifests() {
   local home=$1 mode=$2
-  python3 - "$home" "$mode" "$BRIDGE" "$CHROME_ID" "$FF_MANIFEST" <<'PY'
+  python3 - "$home" "$mode" "$BRIDGE" "$CHROME_ID" "$FF_GECKO_ID" <<'PY'
 import json, pathlib, sys
 
-home, mode, bridge, chrome_id, ff_manifest = sys.argv[1:6]
+home, mode, bridge, chrome_id, ff_gecko_id = sys.argv[1:6]
 
 def load(path):
     p = pathlib.Path(path)
@@ -115,7 +119,8 @@ if mode in ("both", "chrome"):
     b = pathlib.Path(f"{home}/.config/chromium/NativeMessagingHosts/com.wellbeing.bridge.json").read_bytes()
     assert a == b, "chrome manifests differ"
 if mode in ("both", "firefox"):
-    gecko_id = load(ff_manifest)["browser_specific_settings"]["gecko"]["id"]
+    gecko_id = ff_gecko_id
+    assert gecko_id, "gecko ID extraction from wxt.config.ts empty"
     expect = dict(base, allowed_extensions=[gecko_id])
     got = load(f"{home}/.mozilla/native-messaging-hosts/com.wellbeing.bridge.json")
     assert got == expect, f"firefox: {got!r} != {expect!r}"
@@ -379,7 +384,10 @@ expect_fail "relative --gui refused" "$WORK/home-fail-desk2" --firefox --bridge 
 expect_fail "--gui without --desktop refused" "$WORK/home-fail-desk3" --firefox --bridge "$BRIDGE" --gui "$GUI_BIN"
 expect_fail "--gui without value refused" "$WORK/home-fail-desk4" --firefox --bridge "$BRIDGE" --desktop --gui
 
-# 11. Brave Flatpak mode with stubbed flatpak/file commands.
+# 11. Generic Flatpak mode (--flatpak <app-id>) with stubbed
+# flatpak/file commands. The brave-id cases exercise the known-id map;
+# 11j-11m cover unknown ids, Firefox refusal, and the deprecated
+# --brave-flatpak alias.
 make_flatpak_stub() {
   local farm=$1 log=$2
   mkdir -p -- "$farm"
@@ -405,14 +413,14 @@ EOF
 # Asserts the Flatpak manifest exactly: ID recomputed independently in
 # python from the inside extension path, path == expected bridge path.
 assert_flatpak_manifest() {
-  local home=$1 expect_bridge_path=$2
-  python3 - "$home" "$expect_bridge_path" <<'PY'
+  local home=$1 expect_bridge_path=$2 app_id=${3:-com.brave.Browser} subdir=${4:-BraveSoftware/Brave-Browser}
+  python3 - "$home" "$expect_bridge_path" "$app_id" "$subdir" <<'PY'
 import hashlib, json, pathlib, sys, string
-home, expect_path = sys.argv[1:3]
-inside_ext = f"{home}/.var/app/com.brave.Browser/config/wellbeing/extension"
+home, expect_path, app_id, subdir = sys.argv[1:5]
+inside_ext = f"{home}/.var/app/{app_id}/config/wellbeing/extension"
 hex32 = hashlib.sha256(inside_ext.encode()).hexdigest()[:32]
 ext_id = hex32.translate(str.maketrans("0123456789abcdef", "abcdefghijklmnop"))
-manifest = pathlib.Path(f"{home}/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/NativeMessagingHosts/com.wellbeing.bridge.json")
+manifest = pathlib.Path(f"{home}/.var/app/{app_id}/config/{subdir}/NativeMessagingHosts/com.wellbeing.bridge.json")
 assert manifest.is_file(), f"missing {manifest}"
 expect = {
     "name": "com.wellbeing.bridge",
@@ -440,7 +448,7 @@ make_flatpak_stub "$FARM_FP_DYN" "$FP_DYN_LOG"
 make_file_stub "$FARM_FP_DYN" "dynamically linked"
 H_FP_DYN="$WORK/home-flatpak-dynamic"
 FP_DYN_ROOT="$H_FP_DYN/.var/app/com.brave.Browser/config"
-run_helper_path_prefix "$H_FP_DYN" "$FARM_FP_DYN" --brave-flatpak --bridge "$BRIDGE" --extension-dir "$EXT_SRC" >"$WORK/run-fp-dynamic.log" 2>&1
+run_helper_path_prefix "$H_FP_DYN" "$FARM_FP_DYN" --flatpak com.brave.Browser --bridge "$BRIDGE" --extension-dir "$EXT_SRC" >"$WORK/run-fp-dynamic.log" 2>&1
 [[ -x $FP_DYN_ROOT/wellbeing/wellbeing-bridge ]] || fail "flatpak bridge copy missing/not executable"
 [[ -x $FP_DYN_ROOT/wellbeing/wellbeing-bridge-shim ]] || fail "flatpak shim missing/not executable for dynamic bridge"
 grep -Fq "/lib64/ld-linux-x86-64.so.2 '$FP_DYN_ROOT/wellbeing/wellbeing-bridge'" "$FP_DYN_ROOT/wellbeing/wellbeing-bridge-shim" || fail "shim does not exec single-quoted copied bridge via ld-linux"
@@ -448,11 +456,13 @@ cmp "$EXT_SRC/manifest.json" "$FP_DYN_ROOT/wellbeing/extension/manifest.json" ||
 [[ -f $FP_DYN_ROOT/wellbeing/extension/sub/data.txt ]] || fail "flatpak extension copy missing nested file"
 assert_flatpak_manifest "$H_FP_DYN" "$FP_DYN_ROOT/wellbeing/wellbeing-bridge-shim"
 grep -Fxq "$OVERRIDE_LINE" "$FP_DYN_LOG" || fail "flatpak override invocation missing/inexact in stub log"
-grep -Fq "Restart Brave" "$WORK/run-fp-dynamic.log" || fail "flatpak restart note not printed"
+grep -Fq "Flatpak browser (com.brave.Browser)" "$WORK/run-fp-dynamic.log" || fail "flatpak next-steps header with app id not printed"
+grep -Fq "Restart the browser" "$WORK/run-fp-dynamic.log" || fail "flatpak restart note not printed"
+grep -Fq "brave://extensions" "$WORK/run-fp-dynamic.log" || fail "flatpak brave scheme not printed in next steps"
 grep -Fq "Allow in Incognito" "$WORK/run-fp-dynamic.log" || fail "flatpak incognito reminder not printed"
 grep -Fq "Load unpacked" "$WORK/run-fp-dynamic.log" || fail "flatpak load-unpacked instructions not printed"
-[[ ! -e $H_FP_DYN/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts/com.wellbeing.bridge.json ]] || fail "--brave-flatpak wrote native brave manifest"
-pass "brave-flatpak dynamic: shim manifest, copied bridge+extension, exact override applied"
+[[ ! -e $H_FP_DYN/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts/com.wellbeing.bridge.json ]] || fail "--flatpak wrote native brave manifest"
+pass "flatpak dynamic: shim manifest, copied bridge+extension, exact override applied"
 
 # 11b. Statically linked bridge -> direct copy, no shim.
 # Also covers the decision: --install-bridge ignored in flatpak mode.
@@ -462,14 +472,14 @@ make_flatpak_stub "$FARM_FP_STATIC" "$FP_STATIC_LOG"
 make_file_stub "$FARM_FP_STATIC" "statically linked"
 H_FP_STATIC="$WORK/home-flatpak-static"
 FP_STATIC_ROOT="$H_FP_STATIC/.var/app/com.brave.Browser/config"
-run_helper_path_prefix "$H_FP_STATIC" "$FARM_FP_STATIC" --brave-flatpak --install-bridge --bridge "$BRIDGE" --extension-dir "$EXT_SRC" >"$WORK/run-fp-static.log" 2>&1
+run_helper_path_prefix "$H_FP_STATIC" "$FARM_FP_STATIC" --flatpak com.brave.Browser --install-bridge --bridge "$BRIDGE" --extension-dir "$EXT_SRC" >"$WORK/run-fp-static.log" 2>&1
 [[ -x $FP_STATIC_ROOT/wellbeing/wellbeing-bridge ]] || fail "flatpak static bridge copy missing/not executable"
 [[ ! -e $FP_STATIC_ROOT/wellbeing/wellbeing-bridge-shim ]] || fail "static bridge unexpectedly got a shim"
 assert_flatpak_manifest "$H_FP_STATIC" "$FP_STATIC_ROOT/wellbeing/wellbeing-bridge"
 grep -Fxq "$OVERRIDE_LINE" "$FP_STATIC_LOG" || fail "flatpak override (static case) missing/inexact"
-grep -Fq -- "--install-bridge ignored with --brave-flatpak" "$WORK/run-fp-static.log" || fail "--install-bridge-ignored note not printed in flatpak mode"
+grep -Fq -- "--install-bridge ignored with --flatpak" "$WORK/run-fp-static.log" || fail "--install-bridge-ignored note not printed in flatpak mode"
 [[ ! -e $H_FP_STATIC/.local/share/wellbeing/bin/wellbeing-bridge ]] || fail "--install-bridge acted in flatpak mode"
-pass "brave-flatpak static: direct-copy manifest, no shim; --install-bridge ignored with note"
+pass "flatpak static: direct-copy manifest, no shim; --install-bridge ignored with note"
 
 # 11c. --no-overrides: flatpak stub must not be called at all.
 FARM_FP_NOOV="$WORK/farm-flatpak-no-overrides"
@@ -478,11 +488,11 @@ make_flatpak_stub "$FARM_FP_NOOV" "$FP_NOOV_LOG"
 make_file_stub "$FARM_FP_NOOV" "dynamically linked"
 H_FP_NOOV="$WORK/home-flatpak-no-overrides"
 FP_NOOV_ROOT="$H_FP_NOOV/.var/app/com.brave.Browser/config"
-run_helper_path_prefix "$H_FP_NOOV" "$FARM_FP_NOOV" --brave-flatpak --no-overrides --bridge "$BRIDGE" --extension-dir "$EXT_SRC" >"$WORK/run-fp-noov.log" 2>&1
+run_helper_path_prefix "$H_FP_NOOV" "$FARM_FP_NOOV" --flatpak com.brave.Browser --no-overrides --bridge "$BRIDGE" --extension-dir "$EXT_SRC" >"$WORK/run-fp-noov.log" 2>&1
 [[ ! -e $FP_NOOV_LOG ]] || fail "flatpak stub called despite --no-overrides: $(cat "$FP_NOOV_LOG")"
 assert_flatpak_manifest "$H_FP_NOOV" "$FP_NOOV_ROOT/wellbeing/wellbeing-bridge-shim"
 grep -Fq "flatpak override --user --talk-name=org.wellbeing.v1.Controller --system-talk-name=org.wellbeing.v1.Controller com.brave.Browser" "$WORK/run-fp-noov.log" || fail "--no-overrides did not print manual override command"
-pass "brave-flatpak --no-overrides: stub never called, manual command printed"
+pass "flatpak --no-overrides: stub never called, manual command printed"
 
 # 11d. Flatpak absent (restricted PATH, no flatpak, no file): manual
 # commands printed, shim defaulted (file-less environments).
@@ -491,11 +501,11 @@ make_farm "$FARM_FP_ABSENT" bash env cat mkdir dirname pwd cp rm chmod sha256sum
 [[ ! -e $FARM_FP_ABSENT/flatpak && ! -e $FARM_FP_ABSENT/file ]] || fail "absent-farm unexpectedly contains flatpak/file"
 H_FP_ABSENT="$WORK/home-flatpak-absent"
 FP_ABSENT_ROOT="$H_FP_ABSENT/.var/app/com.brave.Browser/config"
-run_helper_restricted "$H_FP_ABSENT" "$FARM_FP_ABSENT" --brave-flatpak --bridge "$BRIDGE" --extension-dir "$EXT_SRC" >"$WORK/run-fp-absent.log" 2>&1
+run_helper_restricted "$H_FP_ABSENT" "$FARM_FP_ABSENT" --flatpak com.brave.Browser --bridge "$BRIDGE" --extension-dir "$EXT_SRC" >"$WORK/run-fp-absent.log" 2>&1
 assert_flatpak_manifest "$H_FP_ABSENT" "$FP_ABSENT_ROOT/wellbeing/wellbeing-bridge-shim"
 grep -Fq "flatpak override --user --talk-name=org.wellbeing.v1.Controller --system-talk-name=org.wellbeing.v1.Controller com.brave.Browser" "$WORK/run-fp-absent.log" || fail "flatpak-absent case did not print manual override command"
 grep -Fq "flatpak override --user --reset com.brave.Browser" "$WORK/run-fp-absent.log" || fail "flatpak-absent case did not print revert hint"
-pass "brave-flatpak without flatpak/file on PATH: shim default, manual commands + revert hint printed"
+pass "flatpak without flatpak/file on PATH: shim default, manual commands + revert hint printed"
 
 # 11e. Explicit ID mismatching the inside-path ID warns in flatpak mode.
 FARM_FP_WARN="$WORK/farm-flatpak-warn"
@@ -503,7 +513,7 @@ make_flatpak_stub "$FARM_FP_WARN" "$WORK/flatpak-warn.log"
 make_file_stub "$FARM_FP_WARN" "statically linked"
 H_FP_WARN="$WORK/home-flatpak-warn"
 FP_WARN_ROOT="$H_FP_WARN/.var/app/com.brave.Browser/config"
-run_helper_path_prefix "$H_FP_WARN" "$FARM_FP_WARN" --brave-flatpak --bridge "$BRIDGE" --extension-dir "$EXT_SRC" --chrome-extension-id "$CHROME_ID" >"$WORK/run-fp-warn.log" 2>&1
+run_helper_path_prefix "$H_FP_WARN" "$FARM_FP_WARN" --flatpak com.brave.Browser --bridge "$BRIDGE" --extension-dir "$EXT_SRC" --chrome-extension-id "$CHROME_ID" >"$WORK/run-fp-warn.log" 2>&1
 grep -Fq "warning:" "$WORK/run-fp-warn.log" || fail "explicit-ID mismatch warning not printed in flatpak mode"
 grep -Fq "only one load path can match" "$WORK/run-fp-warn.log" || fail "explicit-ID mismatch warning lacks one-load-path wording"
 python3 - "$FP_WARN_ROOT/BraveSoftware/Brave-Browser/NativeMessagingHosts/com.wellbeing.bridge.json" "$FP_WARN_ROOT/wellbeing/wellbeing-bridge" "$CHROME_ID" <<'PY'
@@ -513,7 +523,7 @@ assert got["path"] == sys.argv[2], got
 assert got["allowed_origins"] == [f"chrome-extension://{sys.argv[3]}/"], got
 print("python asserts ok: flatpak explicit ID used despite mismatch")
 PY
-pass "brave-flatpak explicit-ID mismatch warns (only one load path can match), explicit ID used"
+pass "flatpak explicit-ID mismatch warns (only one load path can match), explicit ID used"
 
 # 11f. Shim single-quoting for HOME with space/$/backtick/single-quote:
 # exact generated line + host-side exec of the shim (python3 ELF copy as
@@ -525,7 +535,7 @@ make_flatpak_stub "$FARM_FP_QUOTED" "$WORK/flatpak-quoted.log"
 make_file_stub "$FARM_FP_QUOTED" "dynamically linked"
 H_QUOTED="$WORK/home with space \$dollar \`tick\` 'quoted'"
 FP_QUOTED_ROOT="$H_QUOTED/.var/app/com.brave.Browser/config"
-run_helper_path_prefix "$H_QUOTED" "$FARM_FP_QUOTED" --brave-flatpak --bridge "$PYTHON_REAL" --extension-dir "$EXT_SRC" >"$WORK/run-fp-quoted.log" 2>&1
+run_helper_path_prefix "$H_QUOTED" "$FARM_FP_QUOTED" --flatpak com.brave.Browser --bridge "$PYTHON_REAL" --extension-dir "$EXT_SRC" >"$WORK/run-fp-quoted.log" 2>&1
 python3 - "$FP_QUOTED_ROOT/wellbeing/wellbeing-bridge-shim" "$FP_QUOTED_ROOT/wellbeing/wellbeing-bridge" <<'PY'
 import pathlib, sys
 lines = pathlib.Path(sys.argv[1]).read_text().splitlines()
@@ -538,7 +548,7 @@ assert_flatpak_manifest "$H_QUOTED" "$FP_QUOTED_ROOT/wellbeing/wellbeing-bridge-
 "$FP_QUOTED_ROOT/wellbeing/wellbeing-bridge-shim" </dev/null || fail "quoted shim failed host exec with EOF stdin"
 # The dummy bridge marker check below still applies to $BRIDGE; the
 # python-copy shim exec above is the one intentional execution.
-pass "brave-flatpak shim quoting exact for space/\$/backtick/quote HOME + host exec exit 0"
+pass "flatpak shim quoting exact for space/\$/backtick/quote HOME + host exec exit 0"
 
 # 11g. "static-pie linked" file phrase -> direct copy, no shim.
 FARM_FP_PIE="$WORK/farm-flatpak-static-pie"
@@ -546,10 +556,10 @@ make_flatpak_stub "$FARM_FP_PIE" "$WORK/flatpak-static-pie.log"
 make_file_stub "$FARM_FP_PIE" "static-pie linked"
 H_FP_PIE="$WORK/home-flatpak-static-pie"
 FP_PIE_ROOT="$H_FP_PIE/.var/app/com.brave.Browser/config"
-run_helper_path_prefix "$H_FP_PIE" "$FARM_FP_PIE" --brave-flatpak --bridge "$BRIDGE" --extension-dir "$EXT_SRC" >"$WORK/run-fp-pie.log" 2>&1
+run_helper_path_prefix "$H_FP_PIE" "$FARM_FP_PIE" --flatpak com.brave.Browser --bridge "$BRIDGE" --extension-dir "$EXT_SRC" >"$WORK/run-fp-pie.log" 2>&1
 [[ ! -e $FP_PIE_ROOT/wellbeing/wellbeing-bridge-shim ]] || fail "static-pie unexpectedly got a shim"
 assert_flatpak_manifest "$H_FP_PIE" "$FP_PIE_ROOT/wellbeing/wellbeing-bridge"
-pass "brave-flatpak 'static-pie linked' phrase -> direct copy, no shim"
+pass "flatpak 'static-pie linked' phrase -> direct copy, no shim"
 
 # 11h. Unrecognized file output -> shim default.
 FARM_FP_UNKNOWN="$WORK/farm-flatpak-unknown-file"
@@ -557,10 +567,10 @@ make_flatpak_stub "$FARM_FP_UNKNOWN" "$WORK/flatpak-unknown.log"
 make_file_stub "$FARM_FP_UNKNOWN" "data"
 H_FP_UNKNOWN="$WORK/home-flatpak-unknown-file"
 FP_UNKNOWN_ROOT="$H_FP_UNKNOWN/.var/app/com.brave.Browser/config"
-run_helper_path_prefix "$H_FP_UNKNOWN" "$FARM_FP_UNKNOWN" --brave-flatpak --bridge "$BRIDGE" --extension-dir "$EXT_SRC" >"$WORK/run-fp-unknown.log" 2>&1
+run_helper_path_prefix "$H_FP_UNKNOWN" "$FARM_FP_UNKNOWN" --flatpak com.brave.Browser --bridge "$BRIDGE" --extension-dir "$EXT_SRC" >"$WORK/run-fp-unknown.log" 2>&1
 [[ -x $FP_UNKNOWN_ROOT/wellbeing/wellbeing-bridge-shim ]] || fail "unrecognized file output did not default to shim"
 assert_flatpak_manifest "$H_FP_UNKNOWN" "$FP_UNKNOWN_ROOT/wellbeing/wellbeing-bridge-shim"
-pass "brave-flatpak unrecognized file output -> shim default"
+pass "flatpak unrecognized file output -> shim default"
 
 # 11i. flatpak present but `flatpak info` fails -> manual commands
 # printed, override never invoked, installer still exits 0.
@@ -581,16 +591,69 @@ make_flatpak_info_fail_stub "$FARM_FP_INFOFAIL" "$FP_INFOFAIL_LOG"
 make_file_stub "$FARM_FP_INFOFAIL" "dynamically linked"
 H_FP_INFOFAIL="$WORK/home-flatpak-info-fails"
 FP_INFOFAIL_ROOT="$H_FP_INFOFAIL/.var/app/com.brave.Browser/config"
-run_helper_path_prefix "$H_FP_INFOFAIL" "$FARM_FP_INFOFAIL" --brave-flatpak --bridge "$BRIDGE" --extension-dir "$EXT_SRC" >"$WORK/run-fp-infofail.log" 2>&1
+run_helper_path_prefix "$H_FP_INFOFAIL" "$FARM_FP_INFOFAIL" --flatpak com.brave.Browser --bridge "$BRIDGE" --extension-dir "$EXT_SRC" >"$WORK/run-fp-infofail.log" 2>&1
 grep -Fxq "info com.brave.Browser" "$FP_INFOFAIL_LOG" || fail "flatpak info was not probed"
 if grep -Fxq "$OVERRIDE_LINE" "$FP_INFOFAIL_LOG"; then fail "override invoked despite failed flatpak info"; fi
 grep -Fq "flatpak override --user --talk-name=org.wellbeing.v1.Controller --system-talk-name=org.wellbeing.v1.Controller com.brave.Browser" "$WORK/run-fp-infofail.log" || fail "info-fail case did not print manual override command"
 grep -Fq "flatpak override --user --reset com.brave.Browser" "$WORK/run-fp-infofail.log" || fail "info-fail case did not print revert hint"
 assert_flatpak_manifest "$H_FP_INFOFAIL" "$FP_INFOFAIL_ROOT/wellbeing/wellbeing-bridge-shim"
-pass "brave-flatpak present-but-info-fails: manual commands printed, override not called, exit 0"
+pass "flatpak present-but-info-fails: manual commands printed, override not called, exit 0"
 
-expect_fail "--brave-flatpak without --extension-dir refused" "$WORK/home-fail-fp1" --brave-flatpak --bridge "$BRIDGE"
-expect_fail "--brave-flatpak with relative --extension-dir refused" "$WORK/home-fail-fp2" --brave-flatpak --bridge "$BRIDGE" --extension-dir relative/extension
+expect_fail "--flatpak without --extension-dir refused" "$WORK/home-fail-fp1" --flatpak com.brave.Browser --bridge "$BRIDGE"
+expect_fail "--flatpak with relative --extension-dir refused" "$WORK/home-fail-fp2" --flatpak com.brave.Browser --bridge "$BRIDGE" --extension-dir relative/extension
+
+# 11j. Generic --flatpak refusals: unknown id without subdir, unsafe
+# subdirs, Firefox ids, missing value.
+expect_fail "--flatpak unknown app id without --flatpak-config-subdir refused" "$WORK/home-fail-fp-unknown1" --flatpak com.example.Unknown --bridge "$BRIDGE" --extension-dir "$EXT_SRC"
+expect_fail "--flatpak-config-subdir with .. component refused" "$WORK/home-fail-fp-unknown2" --flatpak com.example.Unknown --flatpak-config-subdir ../evil --bridge "$BRIDGE" --extension-dir "$EXT_SRC"
+expect_fail "--flatpak-config-subdir absolute path refused" "$WORK/home-fail-fp-unknown3" --flatpak com.example.Unknown --flatpak-config-subdir /abs/path --bridge "$BRIDGE" --extension-dir "$EXT_SRC"
+expect_fail "--flatpak org.mozilla.firefox refused (Chromium-family only)" "$WORK/home-fail-fp-firefox" --flatpak org.mozilla.firefox --bridge "$BRIDGE" --extension-dir "$EXT_SRC"
+expect_fail "--flatpak without value refused" "$WORK/home-fail-fp-noval" --bridge "$BRIDGE" --extension-dir "$EXT_SRC" --flatpak
+expect_fail "--flatpak-config-subdir without --flatpak refused" "$WORK/home-fail-fp-orphan" --firefox --bridge "$BRIDGE" --flatpak-config-subdir some/dir
+
+# 11k. Unknown app id with explicit subdir+scheme: manifest lands at the
+# custom subdir, scheme appears in next steps, overrides use the id.
+FARM_FP_CUSTOM="$WORK/farm-flatpak-custom"
+FP_CUSTOM_LOG="$WORK/flatpak-custom.log"
+make_flatpak_stub "$FARM_FP_CUSTOM" "$FP_CUSTOM_LOG"
+make_file_stub "$FARM_FP_CUSTOM" "statically linked"
+H_FP_CUSTOM="$WORK/home-flatpak-custom"
+FP_CUSTOM_ROOT="$H_FP_CUSTOM/.var/app/com.example.Unknown/config"
+run_helper_path_prefix "$H_FP_CUSTOM" "$FARM_FP_CUSTOM" --flatpak com.example.Unknown --flatpak-config-subdir ExampleBrowser/Browser --flatpak-extensions-scheme example --bridge "$BRIDGE" --extension-dir "$EXT_SRC" >"$WORK/run-fp-custom.log" 2>&1
+assert_flatpak_manifest "$H_FP_CUSTOM" "$FP_CUSTOM_ROOT/wellbeing/wellbeing-bridge" com.example.Unknown ExampleBrowser/Browser
+grep -Fxq "override --user --talk-name=org.wellbeing.v1.Controller --system-talk-name=org.wellbeing.v1.Controller com.example.Unknown" "$FP_CUSTOM_LOG" || fail "custom-id flatpak override invocation missing/inexact in stub log"
+grep -Fq "example://extensions" "$WORK/run-fp-custom.log" || fail "custom extensions scheme not printed in next steps"
+pass "flatpak unknown id with subdir+scheme: manifest at custom subdir, scheme in next steps, override uses provided id"
+
+# 11l. Unknown app id with subdir only: scheme defaults to chrome with
+# a printed note.
+FARM_FP_DEFAULT="$WORK/farm-flatpak-default-scheme"
+make_flatpak_stub "$FARM_FP_DEFAULT" "$WORK/flatpak-default-scheme.log"
+make_file_stub "$FARM_FP_DEFAULT" "statically linked"
+H_FP_DEFAULT="$WORK/home-flatpak-default-scheme"
+FP_DEFAULT_ROOT="$H_FP_DEFAULT/.var/app/io.example.Other/config"
+run_helper_path_prefix "$H_FP_DEFAULT" "$FARM_FP_DEFAULT" --flatpak io.example.Other --flatpak-config-subdir other-browser --bridge "$BRIDGE" --extension-dir "$EXT_SRC" >"$WORK/run-fp-default.log" 2>&1
+assert_flatpak_manifest "$H_FP_DEFAULT" "$FP_DEFAULT_ROOT/wellbeing/wellbeing-bridge" io.example.Other other-browser
+grep -Fq "defaults to chrome://extensions" "$WORK/run-fp-default.log" || fail "default-scheme note not printed for unknown id"
+grep -Fq "chrome://extensions" "$WORK/run-fp-default.log" || fail "default chrome scheme not printed in next steps"
+pass "flatpak unknown id with subdir only: scheme defaults to chrome with printed note"
+
+# 11m. Deprecated --brave-flatpak alias: still works, prints the
+# deprecation note, and produces a byte-identical manifest to
+# --flatpak com.brave.Browser on the same HOME.
+FARM_FP_ALIAS="$WORK/farm-flatpak-alias"
+make_flatpak_stub "$FARM_FP_ALIAS" "$WORK/flatpak-alias.log"
+make_file_stub "$FARM_FP_ALIAS" "statically linked"
+H_FP_ALIAS="$WORK/home-flatpak-alias"
+FP_ALIAS_ROOT="$H_FP_ALIAS/.var/app/com.brave.Browser/config"
+FP_ALIAS_MANIFEST="$FP_ALIAS_ROOT/BraveSoftware/Brave-Browser/NativeMessagingHosts/com.wellbeing.bridge.json"
+run_helper_path_prefix "$H_FP_ALIAS" "$FARM_FP_ALIAS" --brave-flatpak --bridge "$BRIDGE" --extension-dir "$EXT_SRC" >"$WORK/run-fp-alias.log" 2>&1
+grep -Fq -- "--brave-flatpak is deprecated; use --flatpak com.brave.Browser" "$WORK/run-fp-alias.log" || fail "alias deprecation note not printed"
+cp -- "$FP_ALIAS_MANIFEST" "$WORK/alias-manifest.json"
+run_helper_path_prefix "$H_FP_ALIAS" "$FARM_FP_ALIAS" --flatpak com.brave.Browser --bridge "$BRIDGE" --extension-dir "$EXT_SRC" >"$WORK/run-fp-alias-generic.log" 2>&1
+cmp "$WORK/alias-manifest.json" "$FP_ALIAS_MANIFEST" || fail "alias manifest differs byte-wise from --flatpak com.brave.Browser manifest"
+assert_flatpak_manifest "$H_FP_ALIAS" "$FP_ALIAS_ROOT/wellbeing/wellbeing-bridge"
+pass "--brave-flatpak alias: deprecation note printed, manifest byte-identical to --flatpak com.brave.Browser"
 
 # 12. Copied deploy tree (store layout): the copied install.sh sources
 # the copied lib.sh and resolves ../desktop relative to the copy.

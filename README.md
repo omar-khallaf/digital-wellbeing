@@ -128,6 +128,7 @@ cargo clippy -- -D warnings
 
 | Document                                                   | Audience   | Contents                                                                                                                      |
 | ---------------------------------------------------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| [installation.md](docs/installation.md)                    | End users / Admins | Install guide: NixOS module, Arch, Debian/Ubuntu, generic Linux, browser-only, Flatpak Brave, verification, troubleshooting, uninstall |
 | [README.md](docs/architecture/README.md)                   | Developers | System design index: two-binary split, D-Bus interfaces, platform trait, event model, modules, state flow, deployment         |
 | [01-blocking.md](docs/features/01-blocking.md)             | Developers | Enforcement priorities and overlay design                                                                                     |
 | [02-categorization.md](docs/features/02-categorization.md) | Developers | DB-first category system, AI classification, browser tab detection                                                            |

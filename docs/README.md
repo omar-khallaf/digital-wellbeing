@@ -23,6 +23,9 @@ noted.
   GUI lives in the `gui/` crate (`gui/src/dashboard/|policies/|reports/`).
 - `blocking/` has no GUI screen — it is overlay-only enforcement, and the
   overlay is rendered by the compositor plugin, not gpui.
+- [`installation.md`](./installation.md) — end-user/admin install guide for
+  all distros (NixOS, Arch, Debian/Ubuntu, generic Linux, browser-only,
+  Flatpak Brave), plus verification, troubleshooting, and uninstall.
 
 See the repo-root [`README.md`](../README.md) for the build, module layout, and
 the consolidated Documentation table.
