@@ -305,27 +305,35 @@ and let the daemon subscribe.
 
 ### G4 — Browser Extension (MV3 + Firefox)
 
-- [ ] **Manifest V3 extension** (Chrome/Edge/Chromium) + **Firefox variant**
-      (identical logic, `browser.*` namespace).
-- [ ] **Native messaging connection:**
-      `browser.runtime.connectNative(     "com.wellbeing.bridge")` — persistent
-      port for bidirectional communication.
-- [ ] **Tab/window focus tracking (event source):** - `chrome.tabs.onActivated`
-      → `SubmitDomainEvent(Focus, domain, tab_id)` - `chrome.tabs.onUpdated`
-      (navigation) → `SubmitDomainEvent(Unfocus,       old_domain, tab_id)` +
-      `SubmitDomainEvent(Focus, new_domain, tab_id)` - `chrome.tabs.onRemoved`
-      (if was focused) → `SubmitDomainEvent(Unfocus, domain, tab_id)` -
-      `chrome.windows.onFocusChanged` (`WINDOW_ID_NONE`) →
-      `SubmitDomainEvent(Unfocus, current_domain, tab_id)` -
-      `chrome.windows.onFocusChanged` (window regained) →
-      `SubmitDomainEvent(Focus, active_tab_domain, tab_id)`
-- [ ] **Block enforcement:** Receives `DomainBlocked` notifications from the
-      bridge. When a domain is blocked, replaces the tab content with a blocking
-      overlay (HTML/CSS block page with reason).
-      When unblocked, reloads the original page or removes the overlay.
-- [ ] **Graceful degradation:** If the bridge is not running (no native
+- [x] **Manifest V3 extension** (Chrome/Edge/Chromium): vanilla JS,
+      `extension/chromium/` (service worker + content script, no build step).
+- [ ] **Firefox variant** (identical logic, `browser.*` namespace).
+- [x] **Native messaging connection:**
+      `chrome.runtime.connectNative("com.wellbeing.bridge")` — persistent
+      port for bidirectional communication, exponential-backoff reconnect.
+- [x] **Tab/window focus tracking (event source):** the extension sends
+      JSON `{type:"focus"|"unfocus", domain?, tabId, windowId}` over the
+      native-messaging port (hostname only, http/https only, host-change
+      only); the bridge translates each message into a `DomainEvent`
+      D-Bus signal (`tag,domain,tab_id`) for the daemon — there is no
+      `SubmitDomainEvent` D-Bus method. Events: `chrome.tabs.onActivated`,
+      `chrome.tabs.onUpdated` (navigation), `chrome.tabs.onRemoved`,
+      `chrome.windows.onFocusChanged` (incl. `WINDOW_ID_NONE` ⇒ unfocus),
+      `chrome.windows.onRemoved` — all funnel through the foreground
+      report in the background service worker.
+- [x] **Block enforcement:** Receives `domain_blocked` JSON from the
+      bridge (daemon `DomainBlocked` signal forwarded verbatim). When a
+      domain is blocked, a content-script overlay covers the tab showing
+      the host and the block reason only (no countdown / time-remaining);
+      a MutationObserver watchdog rebuilds it if removed. When unblocked,
+      the overlay is removed — the page underneath stays intact, no
+      reload. Known v1 gap: a block that began while the extension/bridge
+      was disconnected re-applies only on the next block transition or
+      tab navigation (accepted).
+- [x] **Graceful degradation:** If the bridge is not running (no native
       messaging port), the extension operates in passive mode — no tracking, no
-      blocking. Shows a status indicator.
+      blocking. Shows a status indicator (MV3 action badge `OFF` while
+      the port is down, cleared on connect).
 
 ### G5 — Policy & GUI Integration
 

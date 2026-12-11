@@ -1,19 +1,46 @@
-//! §7.1 automated harness skeleton: fake extension → real bridge →
-//! real daemon over a private session bus.
+//! §7.1 automated harness: fake extension → real bridge → real daemon
+//! over a private session bus (system bus isolated to a throwaway bus).
 //!
-//! STAGE 2 SCOPE: this asserts step 1 only (bridge spawns, reverse-
-//! registers, `GetBridgeStatus` = true, then exits 0 on stdin EOF).
-//! Steps 2–5 (focus/blocked round-trip, unfocus, restart+reseed,
-//! disconnect synthesis) are the Stage 3 full pass — see spec §7.1.
-//! Do not read this file as claiming those steps.
+//! Full pass, in order:
+//! 1. Register: bridge spawns, fake-ext connects (just pipes), bridge
+//!    reverse-registers ⇒ `GetBridgeStatus` = true.
+//! 2. Focus: seed a Block policy for example.com via D-Bus
+//!    `CreatePolicy` BEFORE focus, then fake-ext sends focus ⇒ pinned
+//!    `domain_blocked` stdout frame. The reason byte is pinned from
+//!    `BlockReason::DomainBlock = 4`
+//!    (`crates/core/src/domain/window_types.rs:20`), which the daemon
+//!    emits for a Block-effect domain policy
+//!    (`crates/daemon/src/blocking/core/mod.rs:1329-1335`); the bridge
+//!    forwards it verbatim (`crates/bridge/src/extension_msg.rs`).
+//! 3. Unfocus ⇒ `GetBlockedDomains` no longer contains the host.
+//! 4. Restart + signal reseed: SIGKILL the bridge, spawn a fresh one,
+//!    fake-ext re-reports focus ⇒ status true + the same pinned frame
+//!    re-emitted **via the `DomainEvent` signal path** explicitly —
+//!    this is NOT a probe assertion (the 60s minute-tick probe cannot
+//!    fire inside the 5s bounded waits; probe coverage lives in the
+//!    daemon's private-bus `tick_probe_live_*` tests, spec §2.7).
+//! 5. Disconnect synthesis: close fake-ext stdin ⇒ bridge exits ≤5s ⇒
+//!    daemon synthesizes Unfocus ⇒ `GetBridgeStatus` = false and the
+//!    blocked entry is cleared.
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
+
+use wellbeing_core::{
+    AppClass, BlockedDomainEntry, DomainPattern, Effect, PolicyId, PolicyInput, TargetType,
+};
 
 const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
+const BLOCKED_HOST: &str = "example.com";
+const FOCUS_FRAME: &str = r#"{"type":"focus","domain":"example.com","tabId":7,"windowId":1}"#;
+const UNFOCUS_FRAME: &str = r#"{"type":"unfocus","tabId":7,"windowId":1}"#;
+/// Pinned oracle for steps 2 and 4; zero alternates (spec §7.1).
+const PINNED_BLOCKED_FRAME: &str =
+    r#"{"type":"domain_blocked","domain":"example.com","blocked":true,"reason":4}"#;
 
 /// A spawned child killed on drop (bus daemons, test daemon, bridge).
 struct ChildGuard(Child);
@@ -64,6 +91,79 @@ fn daemon_binary() -> PathBuf {
     path
 }
 
+/// Read framed native-messaging messages off the bridge stdout pipe on
+/// a blocking thread so the async test can poll them with timeouts.
+fn spawn_frame_reader(stdout: ChildStdout) -> Receiver<String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut reader = stdout;
+        loop {
+            let mut header = [0u8; 4];
+            if reader.read_exact(&mut header).is_err() {
+                break;
+            }
+            let len = u32::from_le_bytes(header) as usize;
+            if len > 1_048_576 {
+                break;
+            }
+            let mut payload = vec![0u8; len];
+            if reader.read_exact(&mut payload).is_err() {
+                break;
+            }
+            let Ok(text) = String::from_utf8(payload) else {
+                break;
+            };
+            if tx.send(text).is_err() {
+                break;
+            }
+        }
+    });
+    rx
+}
+
+/// The fake extension: the real bridge process plus its framed pipes.
+struct FakeBridge {
+    child: ChildGuard,
+    stdin: Option<ChildStdin>,
+    frames: Receiver<String>,
+}
+
+fn spawn_fake_bridge(session_address: &str, system_address: &str) -> FakeBridge {
+    let mut child = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_wellbeing-bridge"))
+            .env("DBUS_SESSION_BUS_ADDRESS", session_address)
+            .env("DBUS_SYSTEM_BUS_ADDRESS", system_address)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("spawn wellbeing-bridge"),
+    );
+    let stdin = child.0.stdin.take().expect("bridge stdin");
+    let stdout = child.0.stdout.take().expect("bridge stdout");
+    FakeBridge {
+        child,
+        stdin: Some(stdin),
+        frames: spawn_frame_reader(stdout),
+    }
+}
+
+impl FakeBridge {
+    fn send_json(&mut self, text: &str) {
+        let stdin = self.stdin.as_mut().expect("bridge stdin still open");
+        let len = u32::try_from(text.len()).expect("frame length fits u32");
+        stdin
+            .write_all(&len.to_le_bytes())
+            .expect("write frame header");
+        stdin.write_all(text.as_bytes()).expect("write frame body");
+        stdin.flush().expect("flush frame");
+    }
+
+    fn sigkill(&mut self) {
+        self.child.0.kill().expect("SIGKILL bridge");
+    }
+}
+
 #[zbus::proxy(
     interface = "org.wellbeing.v1.Controller",
     default_service = "org.wellbeing.v1.Controller",
@@ -71,6 +171,8 @@ fn daemon_binary() -> PathBuf {
 )]
 trait DaemonController {
     async fn get_bridge_status(&self) -> zbus::Result<bool>;
+    async fn get_blocked_domains(&self) -> zbus::Result<Vec<BlockedDomainEntry>>;
+    async fn create_policy(&self, input: PolicyInput) -> zbus::Result<PolicyId>;
 }
 
 async fn connect_at(address: &str) -> zbus::Connection {
@@ -99,45 +201,127 @@ async fn wait_for_name_owner(conn: &zbus::Connection, name: &str) {
     }
 }
 
-async fn wait_for_bridge_status(client: &DaemonControllerProxy<'_>) {
+async fn wait_for_bridge_status(client: &DaemonControllerProxy<'_>, expected: bool, step: &str) {
     let deadline = Instant::now() + WAIT_TIMEOUT;
     loop {
         match client.get_bridge_status().await {
-            Ok(true) => return,
-            Ok(false) => {}
-            Err(e) => panic!("GetBridgeStatus call failed: {e}"),
+            Ok(actual) if actual == expected => return,
+            Ok(_) => {}
+            Err(e) => panic!("{step}: GetBridgeStatus call failed: {e}"),
         }
         assert!(
             Instant::now() < deadline,
-            "bridge did not register within {WAIT_TIMEOUT:?}"
+            "{step}: GetBridgeStatus did not become {expected} within {WAIT_TIMEOUT:?}"
         );
         tokio::time::sleep(POLL_INTERVAL).await;
     }
 }
 
-async fn wait_for_exit(child: &mut ChildGuard) {
+/// Bounded settle after first status-true: the daemon registry write
+/// precedes the RegisterBridge reply the bridge uses to open its emit
+/// gate, and the daemon's DomainEvent forwarder installs its match
+/// rule around the same moment. Two further true polls a poll-interval
+/// apart put the harness on the direct-emit path instead of relying
+/// on the bridge resync re-emit racing match installation. Residual
+/// risk: the polls shrink but do not eliminate that race — on a slow
+/// machine the harness can false-fail and may need a rerun; in the
+/// product the same loss is backstopped by the ≤60s tick probe, so
+/// it delays rather than drops the seed.
+async fn wait_for_bridge_status_settled(client: &DaemonControllerProxy<'_>, step: &str) {
+    wait_for_bridge_status(client, true, step).await;
+    for _ in 0..2 {
+        tokio::time::sleep(POLL_INTERVAL).await;
+        match client.get_bridge_status().await {
+            Ok(true) => {}
+            Ok(false) => panic!("{step}: bridge lost registration during settle polls"),
+            Err(e) => panic!("{step}: GetBridgeStatus during settle failed: {e}"),
+        }
+    }
+}
+
+async fn wait_for_blocked_presence(client: &DaemonControllerProxy<'_>, present: bool, step: &str) {
+    let deadline = Instant::now() + WAIT_TIMEOUT;
+    loop {
+        match client.get_blocked_domains().await {
+            Ok(entries) => {
+                let found = entries.iter().any(|e| e.domain.as_str() == BLOCKED_HOST);
+                if found == present {
+                    return;
+                }
+            }
+            Err(e) => panic!("{step}: GetBlockedDomains call failed: {e}"),
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{step}: blocked entry for {BLOCKED_HOST} did not reach present={present} \
+             within {WAIT_TIMEOUT:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+fn wait_for_pinned_frame(frames: &Receiver<String>, step: &str) {
+    let deadline = Instant::now() + WAIT_TIMEOUT;
+    loop {
+        match frames.recv_timeout(POLL_INTERVAL) {
+            Ok(text) => {
+                assert_eq!(
+                    text, PINNED_BLOCKED_FRAME,
+                    "{step}: expected pinned domain_blocked frame, got {text}"
+                );
+                return;
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => assert!(
+                Instant::now() < deadline,
+                "{step}: no domain_blocked frame within {WAIT_TIMEOUT:?}"
+            ),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                panic!("{step}: bridge stdout closed before the pinned frame arrived")
+            }
+        }
+    }
+}
+
+async fn wait_for_termination(child: &mut ChildGuard, expect_success: bool, step: &str) {
     let deadline = Instant::now() + WAIT_TIMEOUT;
     loop {
         match child.try_wait().expect("poll bridge exit") {
             Some(status) => {
-                assert!(status.success(), "bridge exited unsuccessfully: {status}");
+                if expect_success {
+                    assert!(
+                        status.success(),
+                        "{step}: bridge exited unsuccessfully: {status}"
+                    );
+                }
                 return;
             }
             None => assert!(
                 Instant::now() < deadline,
-                "bridge did not exit within {WAIT_TIMEOUT:?} of stdin EOF"
+                "{step}: bridge did not terminate within {WAIT_TIMEOUT:?}"
             ),
         }
         tokio::time::sleep(POLL_INTERVAL).await;
     }
 }
 
-/// Step 1 (S2 scope): the real bridge binary spawns against a
-/// private session bus (system bus isolated to an empty throwaway
-/// bus so the system-first resolution falls through to session),
-/// reverse-registers with the real daemon, and exits 0 on stdin EOF.
+fn block_policy_for_example() -> PolicyInput {
+    PolicyInput {
+        name: "session-bus-example-block".to_owned(),
+        effect: Effect::Block,
+        target_type: TargetType::Domain,
+        app_class: AppClass::new("unknown").expect("valid placeholder app class"),
+        category_name: String::new(),
+        domain_pattern: DomainPattern::new(BLOCKED_HOST).expect("valid domain pattern"),
+        priority: 100,
+        time_limit_minutes: 0,
+        schedule_json: "[]".to_owned(),
+    }
+}
+
+/// Full §7.1 flow: register → focus/blocked → unfocus → restart+reseed
+/// → disconnect synthesis, fake extension → real bridge → test daemon.
 #[tokio::test]
-async fn bridge_registers_then_exits_on_stdin_eof() {
+async fn session_bus_full_domain_blocked_flow() {
     let (session_address, _session_bus) = spawn_private_bus();
     let (system_address, _system_bus) = spawn_private_bus();
     let data_home = tempfile::TempDir::new().expect("temp XDG_DATA_HOME");
@@ -161,24 +345,52 @@ async fn bridge_registers_then_exits_on_stdin_eof() {
         .await
         .expect("controller proxy");
 
-    // Fake extension = the bridge's pipes, held open without frames
-    // (step-1 "just pipes" per §7.1; framed traffic is Stage 3).
-    let mut bridge = ChildGuard(
-        Command::new(env!("CARGO_BIN_EXE_wellbeing-bridge"))
-            .env("DBUS_SESSION_BUS_ADDRESS", &session_address)
-            .env("DBUS_SYSTEM_BUS_ADDRESS", &system_address)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .expect("spawn wellbeing-bridge"),
-    );
-    let bridge_stdin = bridge.0.stdin.take().expect("bridge stdin");
+    // Step 1: register. The fake extension is just the bridge's pipes;
+    // the bridge reverse-registers with the daemon.
+    let mut fake = spawn_fake_bridge(&session_address, &system_address);
+    wait_for_bridge_status_settled(&client, "step 1 register").await;
+    eprintln!("step 1 register: GetBridgeStatus=true");
 
-    wait_for_bridge_status(&client).await;
+    // Seed the Block policy BEFORE focus (spec §7.1 step 2).
+    client
+        .create_policy(block_policy_for_example())
+        .await
+        .expect("step 2: CreatePolicy Block example.com");
 
-    drop(bridge_stdin);
-    wait_for_exit(&mut bridge).await;
+    // Step 2: focus ⇒ pinned domain_blocked frame on bridge stdout.
+    fake.send_json(FOCUS_FRAME);
+    wait_for_pinned_frame(&fake.frames, "step 2 focus");
+    wait_for_blocked_presence(&client, true, "step 2 focus").await;
+    eprintln!("step 2 focus: pinned domain_blocked frame received, blocked entry present");
+
+    // Step 3: unfocus ⇒ blocked entry cleared (deterministic assert).
+    fake.send_json(UNFOCUS_FRAME);
+    wait_for_blocked_presence(&client, false, "step 3 unfocus").await;
+    eprintln!("step 3 unfocus: GetBlockedDomains no longer contains {BLOCKED_HOST}");
+
+    // Step 4: SIGKILL, fresh bridge, re-report focus. The re-emitted
+    // frame arrives via the DomainEvent signal path
+    // (handle_domain_focus); NOT a probe assertion — the 60s tick
+    // probe cannot fire within these 5s bounded waits.
+    fake.sigkill();
+    wait_for_termination(&mut fake.child, false, "step 4 sigkill").await;
+    drop(fake);
+    let mut fake = spawn_fake_bridge(&session_address, &system_address);
+    wait_for_bridge_status_settled(&client, "step 4 restart register").await;
+    fake.send_json(FOCUS_FRAME);
+    wait_for_pinned_frame(&fake.frames, "step 4 signal reseed");
+    wait_for_blocked_presence(&client, true, "step 4 signal reseed").await;
+    eprintln!("step 4 restart+signal-reseed: status true, pinned frame re-emitted via signal path");
+
+    // Step 5: close stdin ⇒ bridge exits ≤5s ⇒ daemon owner-watch
+    // synthesis (bridge unique name disappears, controller.rs)
+    // clears the blocked entry and unregisters the bridge.
+    drop(fake.stdin.take().expect("bridge stdin still open"));
+    wait_for_termination(&mut fake.child, true, "step 5 stdin EOF").await;
+    wait_for_bridge_status(&client, false, "step 5 disconnect synthesis").await;
+    wait_for_blocked_presence(&client, false, "step 5 disconnect synthesis").await;
+    eprintln!("step 5 disconnect: bridge exited, GetBridgeStatus=false, blocked entry cleared");
 
     let _ = daemon.try_wait();
+    let _ = fake.child.try_wait();
 }
