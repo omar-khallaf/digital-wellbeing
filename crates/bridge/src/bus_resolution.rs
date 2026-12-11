@@ -191,19 +191,26 @@ async fn select_daemon_bus(link: &LinkState) -> Option<BusKind> {
     }
 }
 
-async fn register_on(link: &LinkState, focused: &SharedFocusedState, kind: BusKind) -> bool {
+async fn register_on(
+    link: &LinkState,
+    focused: &SharedFocusedState,
+    kind: BusKind,
+    outbound: &mpsc::Sender<String>,
+) -> bool {
     let Some(conn) = link.connection_for(kind) else {
         return false;
     };
     match daemon_client::register_with_daemon(&conn).await {
         Ok(()) => {
             link.set_registered(true);
+            link.notify_daemon_status(outbound);
             info!(?kind, "registered with daemon");
             link.resync_emit(focused).await;
             true
         }
         Err(e) => {
             link.set_registered(false);
+            link.notify_daemon_status(outbound);
             warn!(?kind, error = %e, "RegisterBridge failed; NameOwnerChanged will retry");
             false
         }
@@ -288,16 +295,17 @@ async fn execute_watcher_action(
         WatcherAction::Ignore => {}
         WatcherAction::MarkUnregistered => {
             link.set_registered(false);
+            link.notify_daemon_status(outbound);
             info!(?kind, "daemon disappeared; emission gated, bus retained");
         }
         WatcherAction::Register { subscribe: true } => {
             link.set_selected(Some(kind));
             replace_subscription(slot, link, kind, outbound, token).await;
-            register_on(link, focused, kind).await;
+            register_on(link, focused, kind, outbound).await;
         }
         WatcherAction::Register { subscribe: false } => {
             ensure_subscription(slot, link, kind, outbound, token).await;
-            register_on(link, focused, kind).await;
+            register_on(link, focused, kind, outbound).await;
         }
         WatcherAction::ReRegister => {
             link.set_registered(false);
@@ -305,7 +313,7 @@ async fn execute_watcher_action(
                 ?kind,
                 "daemon restarted; re-registering without resubscribing"
             );
-            register_on(link, focused, kind).await;
+            register_on(link, focused, kind, outbound).await;
         }
     }
 }
@@ -472,9 +480,10 @@ pub async fn run(
             info!(?kind, "daemon found");
             link.set_selected(Some(kind));
             replace_subscription(&slot, &link, kind, &outbound, &token).await;
-            register_on(&link, &focused, kind).await;
+            register_on(&link, &focused, kind, &outbound).await;
         }
         None => {
+            link.notify_daemon_status(&outbound);
             warn!(
                 "daemon unreachable on both buses — degraded mode, native messaging keeps running"
             );

@@ -41,6 +41,8 @@ const UNFOCUS_FRAME: &str = r#"{"type":"unfocus","tabId":7,"windowId":1}"#;
 /// Pinned oracle for steps 2 and 4; zero alternates (spec §7.1).
 const PINNED_BLOCKED_FRAME: &str =
     r#"{"type":"domain_blocked","domain":"example.com","blocked":true,"reason":4}"#;
+/// Pinned oracle for the registration status frame (steps 1 and 4).
+const PINNED_DAEMON_STATUS_FRAME: &str = r#"{"type":"daemon_status","connected":true}"#;
 
 /// A spawned child killed on drop (bus daemons, test daemon, bridge).
 struct ChildGuard(Child);
@@ -261,6 +263,28 @@ async fn wait_for_blocked_presence(client: &DaemonControllerProxy<'_>, present: 
     }
 }
 
+fn wait_for_daemon_status_frame(frames: &Receiver<String>, step: &str) {
+    let deadline = Instant::now() + WAIT_TIMEOUT;
+    loop {
+        match frames.recv_timeout(POLL_INTERVAL) {
+            Ok(text) => {
+                assert_eq!(
+                    text, PINNED_DAEMON_STATUS_FRAME,
+                    "{step}: expected pinned daemon_status frame, got {text}"
+                );
+                return;
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => assert!(
+                Instant::now() < deadline,
+                "{step}: no daemon_status frame within {WAIT_TIMEOUT:?}"
+            ),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                panic!("{step}: bridge stdout closed before the daemon_status frame arrived")
+            }
+        }
+    }
+}
+
 fn wait_for_pinned_frame(frames: &Receiver<String>, step: &str) {
     let deadline = Instant::now() + WAIT_TIMEOUT;
     loop {
@@ -350,7 +374,8 @@ async fn session_bus_full_domain_blocked_flow() {
     // the bridge reverse-registers with the daemon.
     let mut fake = spawn_fake_bridge(&session_address, &system_address);
     wait_for_bridge_status_settled(&client, "step 1 register").await;
-    eprintln!("step 1 register: GetBridgeStatus=true");
+    wait_for_daemon_status_frame(&fake.frames, "step 1 register");
+    eprintln!("step 1 register: GetBridgeStatus=true, pinned daemon_status frame received");
 
     // Seed the Block policy BEFORE focus (spec §7.1 step 2).
     client
@@ -378,6 +403,7 @@ async fn session_bus_full_domain_blocked_flow() {
     drop(fake);
     let mut fake = spawn_fake_bridge(&session_address, &system_address);
     wait_for_bridge_status_settled(&client, "step 4 restart register").await;
+    wait_for_daemon_status_frame(&fake.frames, "step 4 restart register");
     fake.send_json(FOCUS_FRAME);
     wait_for_pinned_frame(&fake.frames, "step 4 signal reseed");
     wait_for_blocked_presence(&client, true, "step 4 signal reseed").await;

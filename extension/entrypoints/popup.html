@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Digital Wellbeing</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #ffffff;
+        --text: #111827;
+        --muted: #4b5563;
+        --ok: #15803d;
+        --error: #b91c1c;
+        --connecting: #b45309;
+      }
+
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #111827;
+          --text: #f9fafb;
+          --muted: #d1d5db;
+          --ok: #4ade80;
+          --error: #f87171;
+          --connecting: #fbbf24;
+        }
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        width: 320px;
+        max-width: 320px;
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+        font-size: 14px;
+        line-height: 1.45;
+      }
+
+      .popup {
+        padding: 16px 20px;
+      }
+
+      h1 {
+        margin: 0 0 12px;
+        font-size: 16px;
+        line-height: 1.3;
+      }
+
+      .status-headline {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin: 0;
+        font-weight: 600;
+      }
+
+      .dot {
+        flex: none;
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+      }
+
+      .dot-connected {
+        background: var(--ok);
+      }
+
+      .dot-disconnected {
+        background: var(--error);
+      }
+
+      .dot-connecting {
+        background: var(--connecting);
+      }
+
+      .subline {
+        margin: 4px 0 0 18px;
+        color: var(--muted);
+      }
+
+      .details {
+        margin-top: 12px;
+      }
+
+      .row {
+        margin: 4px 0;
+        overflow-wrap: anywhere;
+      }
+
+      #blocked-count {
+        color: var(--muted);
+      }
+
+      [hidden] {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="popup">
+      <h1>Digital Wellbeing</h1>
+      <section class="status" role="status" aria-live="polite" aria-atomic="true">
+        <p class="status-headline">
+          <span id="status-dot" class="dot dot-connecting" aria-hidden="true"></span>
+          <span id="status-headline">Connecting…</span>
+        </p>
+        <p id="status-subline" class="subline" hidden></p>
+      </section>
+      <section class="details">
+        <p id="current-site" class="row">Current site: …</p>
+        <p id="site-verdict" class="row" hidden></p>
+        <p id="blocked-count" class="row" hidden></p>
+      </section>
+    </main>
+    <script type="module">
+      // Digital Wellbeing — toolbar popup. Plain HTML/CSS/JS via the
+      // wxt/browser promise API (Firefox + Chromium). All dynamic text
+      // is written with textContent; host strings are never inserted
+      // as HTML. Inline because WXT registers sibling popup.js/css
+      // files as duplicate-name entrypoints.
+      import { browser } from 'wxt/browser';
+
+      // Same wording as the content-script overlay reasons
+      // (wellbeing.content.js); keep the two maps in step.
+      const REASON_TEXT = {
+        0: 'Time limit reached',
+        1: 'Time limit reached',
+        2: 'Blocked by a Digital Wellbeing policy',
+        3: 'Blocked by a Digital Wellbeing policy',
+        4: 'Blocked by a Digital Wellbeing policy',
+        5: 'Time limit reached for this domain',
+      };
+      const GENERIC_REASON_TEXT = 'Blocked by Digital Wellbeing';
+      const PORT_DOWN_SUBLINE = 'Bridge not reached — retrying automatically';
+      const WAITING_SUBLINE =
+        'Extension running, waiting for daemon registration. Is wellbeing-daemon running?';
+
+      const dotEl = document.getElementById('status-dot');
+      const headlineEl = document.getElementById('status-headline');
+      const sublineEl = document.getElementById('status-subline');
+      const currentSiteEl = document.getElementById('current-site');
+      const siteVerdictEl = document.getElementById('site-verdict');
+      const blockedCountEl = document.getElementById('blocked-count');
+
+      function hostFromUrl(url) {
+        if (!url) return null;
+        try {
+          const parsed = new URL(url);
+          if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+          return parsed.hostname || null;
+        } catch (_) {
+          return null;
+        }
+      }
+
+      function reasonText(reason) {
+        return Object.prototype.hasOwnProperty.call(REASON_TEXT, reason)
+          ? REASON_TEXT[reason]
+          : GENERIC_REASON_TEXT;
+      }
+
+      function setStatus(headline, dotClass, subline) {
+        headlineEl.textContent = headline;
+        dotEl.className = `dot ${dotClass}`;
+        if (subline) {
+          sublineEl.textContent = subline;
+          sublineEl.hidden = false;
+        } else {
+          sublineEl.textContent = '';
+          sublineEl.hidden = true;
+        }
+      }
+
+      function render(status, host) {
+        const portConnected = Boolean(status?.portConnected);
+        const daemonConnected = status?.daemonConnected ?? null;
+
+        if (daemonConnected === true) {
+          setStatus('Connected to the daemon', 'dot-connected', null);
+        } else if (daemonConnected === null && portConnected) {
+          setStatus('Connecting…', 'dot-connecting', null);
+        } else if (portConnected) {
+          setStatus('Not connected to the daemon', 'dot-disconnected', WAITING_SUBLINE);
+        } else {
+          setStatus('Not connected to the daemon', 'dot-disconnected', PORT_DOWN_SUBLINE);
+        }
+
+        currentSiteEl.textContent = host ? `Current site: ${host}` : 'No website tab focused';
+
+        if (host && status?.hostBlocked) {
+          siteVerdictEl.textContent = `This site is blocked: ${reasonText(status.hostBlockReason)}`;
+          siteVerdictEl.hidden = false;
+        } else if (host) {
+          siteVerdictEl.textContent = 'This site is allowed';
+          siteVerdictEl.hidden = false;
+        } else {
+          siteVerdictEl.textContent = '';
+          siteVerdictEl.hidden = true;
+        }
+
+        const blockedCount = status?.blockedCount ?? 0;
+        if (blockedCount > 0) {
+          blockedCountEl.textContent = `Blocked sites: ${blockedCount}`;
+          blockedCountEl.hidden = false;
+        } else {
+          blockedCountEl.textContent = '';
+          blockedCountEl.hidden = true;
+        }
+      }
+
+      async function queryStatus() {
+        let host = null;
+        try {
+          const tabs = await browser.tabs.query({ active: true, currentWindow: true });
+          host = hostFromUrl(tabs?.[0]?.url);
+        } catch (_) {
+          host = null;
+        }
+        let status = null;
+        try {
+          status = await browser.runtime.sendMessage({ type: 'get_status', host });
+        } catch (_) {
+          status = null;
+        }
+        return { status, host };
+      }
+
+      let retried = false;
+
+      async function loadStatus() {
+        const { status, host } = await queryStatus();
+        render(status, host);
+        // One re-query after a short wait covers the service-worker wake
+        // race (and Firefox event-page restart) where the first snapshot
+        // arrives before the bridge port / daemon registration settles.
+        // No polling beyond this single retry.
+        if (!retried && status?.daemonConnected !== true) {
+          retried = true;
+          setTimeout(() => {
+            loadStatus().catch(() => {});
+          }, 600);
+        }
+      }
+
+      loadStatus().catch(() => {});
+    </script>
+  </body>
+</html>

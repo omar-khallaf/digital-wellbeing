@@ -3,8 +3,9 @@
 //! Inbound: `{"type":"focus","domain":…,"tabId":…,"windowId":…}` and
 //! `{"type":"unfocus","tabId":…,"windowId":…}` (no domain).
 //! Outbound: `{"type":"domain_blocked","domain":…,"blocked":bool,
-//! "reason":<u8>}`. Validation happens here, once; later code trusts
-//! the validated [`ExtensionMsg`] values.
+//! "reason":<u8>}` and `{"type":"daemon_status","connected":bool}`.
+//! Validation happens here, once; later code trusts the validated
+//! [`ExtensionMsg`] values.
 
 use serde::{Deserialize, Serialize};
 use wellbeing_core::{BlockReason, DomainPattern};
@@ -17,6 +18,8 @@ pub const FOCUS_TYPE: &str = "focus";
 pub const UNFOCUS_TYPE: &str = "unfocus";
 /// Message `type` for a daemon-originated block transition.
 pub const DOMAIN_BLOCKED_TYPE: &str = "domain_blocked";
+/// Message `type` for a daemon-connection status transition.
+pub const DAEMON_STATUS_TYPE: &str = "daemon_status";
 
 /// Failures at the extension JSON boundary.
 #[derive(Debug, thiserror::Error)]
@@ -114,6 +117,30 @@ impl DomainBlockedMessage {
             domain: domain.as_str().to_owned(),
             blocked,
             reason: u8::from(reason),
+        }
+    }
+
+    /// Serialize to the JSON text carried inside one native-messaging frame.
+    pub fn to_json(&self) -> Result<String, ExtensionMsgError> {
+        Ok(serde_json::to_string(self)?)
+    }
+}
+
+/// Outbound `daemon_status` frame payload: whether the bridge is
+/// currently able to emit to the daemon (registered + bus selected).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DaemonStatusMessage {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    connected: bool,
+}
+
+impl DaemonStatusMessage {
+    /// Build from the link's current emit gate.
+    pub fn new(connected: bool) -> Self {
+        Self {
+            kind: DAEMON_STATUS_TYPE,
+            connected,
         }
     }
 
@@ -246,6 +273,24 @@ mod tests {
         assert_eq!(
             text,
             r#"{"type":"domain_blocked","domain":"example.com","blocked":true,"reason":4}"#
+        );
+    }
+
+    #[test]
+    fn daemon_status_message_serializes_to_pinned_shape() {
+        // Given both daemon-connection values.
+        let connected = DaemonStatusMessage::new(true)
+            .to_json()
+            .expect("serialize outbound");
+        let disconnected = DaemonStatusMessage::new(false)
+            .to_json()
+            .expect("serialize outbound");
+
+        // Then each matches the wire shape exactly.
+        assert_eq!(connected, r#"{"type":"daemon_status","connected":true}"#);
+        assert_eq!(
+            disconnected,
+            r#"{"type":"daemon_status","connected":false}"#
         );
     }
 }

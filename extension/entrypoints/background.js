@@ -1,5 +1,5 @@
 // Digital Wellbeing — background (MV3 service worker on Chromium;
-// MV2/MV3 event page on Firefox per WXT target). Port of
+// MV3 event-page script on Firefox). Port of
 // extension/{chromium,firefox}/background.js unified via wxt/browser.
 // FORCED (WXT loader): all browser.* use + listener registration inside
 // defineBackground main(); WXT imports entrypoints in Node (fake-browser)
@@ -7,8 +7,8 @@
 import { browser } from 'wxt/browser';
 
 export default defineBackground({
-  // Chrome MV3: module SW ("type":"module" in manifest). Firefox MV2:
-  // WXT ignores `type` and bundles a single IIFE (event-page script).
+  // Chrome MV3: module service worker. Firefox MV3: event-page
+  // script, still under the module type in its manifest.
   type: 'module',
   main() {
     const BRIDGE_HOST = 'com.wellbeing.bridge';
@@ -16,6 +16,9 @@ export default defineBackground({
     const RECONNECT_MAX_MS = 30000;
 
     let port = null;
+    // Daemon truth from the bridge's daemon_status frames: null until
+    // the first frame on this port (unknown), then true/false.
+    let daemonConnected = null;
     let focusedWindowId = browser.windows.WINDOW_ID_NONE;
     const activeTabPerWindow = new Map();
     let lastReported = null;
@@ -48,18 +51,15 @@ export default defineBackground({
       }
     }
 
-    // MV2 Firefox/Chromium namespace is browserAction; MV3 is action.
-    // Dead fallback on MV3 targets (browser.action always present there).
-    const actionApi = browser.action ?? browser.browserAction;
-
+    // Badge API is MV3 action only (both targets build MV3 manifests).
     function setBadgeDisconnected() {
-      actionApi.setBadgeText({ text: 'OFF' });
-      actionApi.setTitle({ title: 'Digital Wellbeing — bridge disconnected' });
+      browser.action.setBadgeText({ text: 'OFF' });
+      browser.action.setTitle({ title: 'Digital Wellbeing — not connected to daemon' });
     }
 
     function setBadgeConnected() {
-      actionApi.setBadgeText({ text: '' });
-      actionApi.setTitle({ title: 'Digital Wellbeing — domain tracking' });
+      browser.action.setBadgeText({ text: '' });
+      browser.action.setTitle({ title: 'Digital Wellbeing — domain tracking' });
     }
 
     function reportForeground() {
@@ -169,11 +169,18 @@ export default defineBackground({
       }
       port = candidate;
       reconnectAttempt = 0;
-      setBadgeConnected();
+      // Port up alone is not daemon truth: stay OFF until the bridge
+      // reports daemon_status true on this port.
+      setBadgeDisconnected();
       lastReported = null;
       reportForeground();
       port.onMessage.addListener((message) => {
-        if (message && message.type === 'domain_blocked') {
+        if (!message) return;
+        if (message.type === 'daemon_status') {
+          daemonConnected = message.connected === true;
+          if (daemonConnected) setBadgeConnected();
+          else setBadgeDisconnected();
+        } else if (message.type === 'domain_blocked') {
           handleDomainBlocked(message).catch((error) =>
             console.warn('Digital Wellbeing: domain_blocked handling failed', error),
           );
@@ -184,6 +191,7 @@ export default defineBackground({
           console.warn('Digital Wellbeing: bridge port disconnected', browser.runtime.lastError.message);
         }
         port = null;
+        daemonConnected = null;
         setBadgeDisconnected();
         scheduleReconnect();
       });
@@ -230,12 +238,28 @@ export default defineBackground({
     });
 
     browser.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-      if (!message || message.type !== 'get_block_state') return;
-      const blocked = blockedHosts.get(message.host);
-      if (blocked) {
-        sendResponse({ type: 'block_state', host: message.host, blocked: true, reason: blocked.reason });
-      } else {
-        sendResponse({ type: 'block_state', host: message.host, blocked: false });
+      if (!message) return;
+      if (message.type === 'get_block_state') {
+        const blocked = blockedHosts.get(message.host);
+        if (blocked) {
+          sendResponse({ type: 'block_state', host: message.host, blocked: true, reason: blocked.reason });
+        } else {
+          sendResponse({ type: 'block_state', host: message.host, blocked: false });
+        }
+        return;
+      }
+      if (message.type === 'get_status') {
+        const currentHost = lastReported?.host ?? null;
+        const host = message.host ?? currentHost;
+        const blocked = host ? blockedHosts.get(host) : undefined;
+        sendResponse({
+          portConnected: port !== null,
+          daemonConnected,
+          currentHost,
+          hostBlocked: blocked !== undefined,
+          hostBlockReason: blocked ? blocked.reason : null,
+          blockedCount: blockedHosts.size,
+        });
       }
     });
 

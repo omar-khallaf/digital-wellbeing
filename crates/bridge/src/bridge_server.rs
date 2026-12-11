@@ -13,6 +13,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+use tokio::sync::mpsc;
 use tracing::warn;
 use wellbeing_core::dbus_constants::{
     BRIDGE_INTERFACE, BRIDGE_OBJECT_PATH, DOMAIN_EVENT_SIGNAL, DOMAIN_EVENT_TAG_FOCUS,
@@ -23,7 +24,7 @@ use zvariant::OwnedValue;
 
 use crate::bus_resolution::BusKind;
 use crate::domain::{FocusedDomain, TabId};
-use crate::extension_msg::{ExtensionMsg, parse_extension_message};
+use crate::extension_msg::{DaemonStatusMessage, ExtensionMsg, parse_extension_message};
 use crate::focused::SharedFocusedState;
 
 /// Failure to build the probe reply payload.
@@ -152,6 +153,11 @@ pub struct LinkState {
     selected: Mutex<Option<BusKind>>,
     system: Mutex<Option<Connection>>,
     session: Mutex<Option<Connection>>,
+    /// Last `daemon_status` value handed to the extension port.
+    /// Starts at `Some(false)`: the extension assumes disconnected
+    /// until told otherwise, so the initial false is never sent and
+    /// only transitions are reported.
+    sent_daemon_status: Mutex<Option<bool>>,
 }
 
 impl LinkState {
@@ -162,6 +168,7 @@ impl LinkState {
             selected: Mutex::new(None),
             system: Mutex::new(None),
             session: Mutex::new(None),
+            sent_daemon_status: Mutex::new(Some(false)),
         }
     }
 
@@ -207,6 +214,40 @@ impl LinkState {
     /// Emit gate: registered and a daemon bus selected.
     pub fn can_emit(&self) -> bool {
         self.is_registered() && self.selected().is_some()
+    }
+
+    /// Report the current emit gate to the extension port, deduped
+    /// against the last value sent: call after every registration or
+    /// selection transition; unchanged values send nothing. A closed
+    /// outbound queue means the browser is gone, so the send error is
+    /// ignored; a full queue leaves the value unsent for the next call.
+    pub fn notify_daemon_status(&self, outbound: &mpsc::Sender<String>) {
+        // Sample the gate under the dedupe lock so concurrent notify
+        // calls (both watcher tasks plus `run`) cannot send a stale
+        // value after a fresher one; lock order here is
+        // sent_daemon_status → selected, taken nowhere else in reverse.
+        let mut last = self
+            .sent_daemon_status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let connected = self.can_emit();
+        if *last == Some(connected) {
+            return;
+        }
+        let frame = match DaemonStatusMessage::new(connected).to_json() {
+            Ok(frame) => frame,
+            Err(e) => {
+                warn!(error = %e, connected, "daemon_status serialization failed; not sent");
+                return;
+            }
+        };
+        match outbound.try_send(frame) {
+            Ok(()) => *last = Some(connected),
+            Err(mpsc::error::TrySendError::Closed(_)) => *last = Some(connected),
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                warn!(connected, "daemon_status queue full; not sent");
+            }
+        }
     }
 
     async fn emit_payload(&self, tag: u32, domain: &str, tab_id: u32) -> EmitOutcome {
@@ -366,6 +407,38 @@ mod tests {
         link.set_selected(Some(BusKind::Session));
         link.set_registered(true);
         assert!(link.can_emit());
+    }
+
+    #[test]
+    fn notify_daemon_status_sends_only_on_change() {
+        // Given a fresh link: emit gate closed, initial status false.
+        let link = LinkState::new();
+        let (outbound, mut frames) = mpsc::channel(4);
+
+        // When notify runs on the fresh link, Then no frame is sent.
+        link.notify_daemon_status(&outbound);
+        assert!(frames.try_recv().is_err());
+
+        // When registration completes, Then one true frame is sent.
+        link.set_registered(true);
+        link.set_selected(Some(BusKind::Session));
+        link.notify_daemon_status(&outbound);
+        assert_eq!(
+            frames.try_recv().expect("true daemon_status frame"),
+            r#"{"type":"daemon_status","connected":true}"#
+        );
+
+        // When notify repeats with no transition, Then nothing is sent.
+        link.notify_daemon_status(&outbound);
+        assert!(frames.try_recv().is_err());
+
+        // When the gate closes again, Then one false frame is sent.
+        link.set_registered(false);
+        link.notify_daemon_status(&outbound);
+        assert_eq!(
+            frames.try_recv().expect("false daemon_status frame"),
+            r#"{"type":"daemon_status","connected":false}"#
+        );
     }
 
     #[tokio::test]
