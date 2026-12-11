@@ -150,7 +150,9 @@ const TRACKED_FOCUS_MAX_AGE_MS: i64 = 5 * 60_000;
 
 /// Maximum age of a tracked domain the minute tick trusts without a
 /// bridge probe. Bounds staleness from a silently dead bridge to
-/// this window, mirroring [`TRACKED_FOCUS_MAX_AGE_MS`].
+/// this window, mirroring [`TRACKED_FOCUS_MAX_AGE_MS`]. The same
+/// bound gates bridge-ping freshness: a ping stamping liveness
+/// within this window skips the probe entirely.
 const TRACKED_DOMAIN_MAX_AGE_MS: i64 = 5 * 60_000;
 
 /// Action the domain tick applies for one uid after checking tracked
@@ -1206,9 +1208,27 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
         })
     }
 
+    /// Whether `uid`'s registered bridge pinged within the trust
+    /// window. A stamp ahead of the enforcer clock (negative age,
+    /// e.g. a wall-clock step) is not trusted as fresh.
+    async fn bridge_ping_fresh(&self, uid: Uid, now_millis: i64) -> bool {
+        let Some(last_ping) = self
+            .bridge_registry
+            .read()
+            .await
+            .last_ping_millis_for_uid(uid)
+        else {
+            return false;
+        };
+        (0..=TRACKED_DOMAIN_MAX_AGE_MS).contains(&(now_millis - last_ping))
+    }
+
     /// Split tick uids into fresh-tracked entries (evaluate without a
     /// probe; a stale entry with no bridge keeps the fail-open
-    /// evaluate path) and uids needing a probe.
+    /// evaluate path) and uids needing a probe. A fresh bridge ping
+    /// short-circuits before probing: tracked entries join the fresh
+    /// targets, untracked uids are skipped entirely (the bridge is
+    /// alive and currently unfocused — nothing to seed or unregister).
     async fn snapshot_domain_ticks(
         &self,
         now_millis: i64,
@@ -1223,14 +1243,22 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
                 {
                     fresh_targets.push((uid, tracked.domain));
                 }
-                tracked => match self.domain_probe_for(uid, &tracked).await {
-                    Some(probe) => probes.push(probe),
-                    None => {
+                tracked => {
+                    if self.bridge_ping_fresh(uid, now_millis).await {
                         if let Some(tracked) = tracked {
                             fresh_targets.push((uid, tracked.domain));
                         }
+                    } else {
+                        match self.domain_probe_for(uid, &tracked).await {
+                            Some(probe) => probes.push(probe),
+                            None => {
+                                if let Some(tracked) = tracked {
+                                    fresh_targets.push((uid, tracked.domain));
+                                }
+                            }
+                        }
                     }
-                },
+                }
             }
         }
         (fresh_targets, probes)

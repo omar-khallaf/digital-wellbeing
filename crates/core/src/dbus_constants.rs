@@ -52,6 +52,12 @@ pub const GET_BLOCKED_APPS_FOR_USER_METHOD: &str = "GetBlockedAppsForUser";
 /// Registers the compositor bridge so the daemon can push block state.
 pub const REGISTER_BRIDGE_METHOD: &str = "RegisterBridge";
 
+/// Bridge liveness ping to the daemon (no args, no return). Deliberate
+/// wire addition scoped to this method only: the bridge initiates the
+/// call, so liveness never depends on the daemon probing back into
+/// the bridge over a bus direction that may be broker-blocked.
+pub const PING_BRIDGE_METHOD: &str = "PingBridge";
+
 /// Returns the bridge's currently focused domain as a `(usu)` struct,
 /// mirroring the plugin's `GetFocusState` probe.
 pub const GET_CURRENT_DOMAIN_METHOD: &str = "GetCurrentDomain";
@@ -269,6 +275,7 @@ mod tests {
         assert_eq!(GET_BLOCKED_APPS_METHOD, "GetBlockedApps");
         assert_eq!(GET_BLOCKED_APPS_FOR_USER_METHOD, "GetBlockedAppsForUser");
         assert_eq!(REGISTER_BRIDGE_METHOD, "RegisterBridge");
+        assert_eq!(PING_BRIDGE_METHOD, "PingBridge");
         assert_eq!(LIST_POLICIES_METHOD, "ListPolicies");
         assert_eq!(LIST_POLICIES_FOR_USER_METHOD, "ListPoliciesForUser");
         assert_eq!(CREATE_POLICY_METHOD, "CreatePolicy");

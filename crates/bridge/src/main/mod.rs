@@ -15,6 +15,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 use wellbeing_bridge::bridge_server::{LinkState, apply_extension_message};
 use wellbeing_bridge::bus_resolution;
+use wellbeing_bridge::daemon_client;
 use wellbeing_bridge::focused::SharedFocusedState;
 use wellbeing_bridge::native_messaging::{read_message_text, write_message_text};
 
@@ -40,6 +41,7 @@ async fn main() -> Result<()> {
         token.clone(),
     ));
     let writer_task = tokio::spawn(run_stdout_writer(outbound_rx, token.clone()));
+    let ping_task = tokio::spawn(run_bridge_ping(link.clone(), token.clone()));
     let reader_task = tokio::spawn(run_stdin_reader(focused, link, token.clone()));
 
     info!("wellbeing-bridge started");
@@ -49,8 +51,30 @@ async fn main() -> Result<()> {
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), reader_task).await;
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), bus_task).await;
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), writer_task).await;
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), ping_task).await;
     info!("wellbeing-bridge exited");
     Ok(())
+}
+
+/// Liveness timer: while registered, ping the daemon every
+/// [`daemon_client::PING_INTERVAL`] on the selected bus. The ping is
+/// bridge-initiated, so daemon liveness never depends on a
+/// daemon-to-bridge probe reaching this process. Failures are logged
+/// inside the tick; the watcher owns daemon-loss handling.
+async fn run_bridge_ping(link: Arc<LinkState>, token: CancellationToken) {
+    let mut interval = tokio::time::interval(daemon_client::PING_INTERVAL);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            _ = token.cancelled() => {
+                info!("bridge ping: shutting down");
+                break;
+            }
+            _ = interval.tick() => {
+                daemon_client::ping_daemon_once(&link).await;
+            }
+        }
+    }
 }
 
 /// Sole owner of stdout: frames out, in queue order.

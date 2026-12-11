@@ -255,6 +255,40 @@ impl DaemonInterface {
         Ok(())
     }
 
+    /// Bridge liveness ping (deliberate wire addition, scoped to this
+    /// method): the bridge initiates the call every minute once
+    /// registered, so the daemon never has to probe back into the
+    /// bridge to learn it is alive. On a match the handler stamps
+    /// ONLY the registry liveness entry: tracked-domain state
+    /// (confirmation, accrual start, blocked entries, event buffer)
+    /// is untouched — liveness is not focus confirmation, and
+    /// refreshing it would mask a missed unfocus. A sender that is
+    /// not the currently registered bridge instance for its
+    /// authenticated uid is logged and ignored with `Ok(())`: the
+    /// method has no ack payload, and failing the call would only
+    /// disturb the bridge's otherwise stateless cadence
+    /// (registration state is owned by the watcher, not ping results).
+    async fn ping_bridge(
+        &self,
+        #[zbus(connection)] conn: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> fdo::Result<()> {
+        let sender_str = header
+            .sender()
+            .ok_or_else(|| fdo::Error::Failed("no sender".into()))?
+            .to_owned();
+        let uid = self.auth_cache.authenticate(conn, header).await?;
+        let ping_millis = chrono::Utc::now().timestamp_millis();
+        let matched = {
+            let mut reg = self.bridge_registry.write().await;
+            reg.note_ping_by_sender(&sender_str, uid, ping_millis)
+        };
+        if matched.is_none() {
+            tracing::warn!(?uid, sender = %sender_str, "PingBridge from unregistered bridge sender; ignored");
+        }
+        Ok(())
+    }
+
     async fn get_blocked_apps(
         &self,
         #[zbus(connection)] conn: &zbus::Connection,

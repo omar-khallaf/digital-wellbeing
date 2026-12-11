@@ -72,6 +72,13 @@ trait DBusFdo {
 struct BridgeClient {
     uid: Uid,
     proxy: BridgeManagerProxy<'static>,
+    /// Wall-clock millis of the bridge's last `PingBridge` (stamped
+    /// at registration too: registering is itself a liveness proof,
+    /// covering the ticks before the bridge's first periodic ping).
+    /// The enforcer tick compares this against its clock, which is
+    /// the system clock in production; a stamp ahead of the enforcer
+    /// clock yields a negative age and is not trusted as fresh.
+    last_ping_millis: i64,
 }
 
 /// Registry tracking domain-bridge clients, mirroring `PluginRegistry`.
@@ -98,14 +105,43 @@ impl BridgeRegistry {
             self.clients.remove(&old_id);
             tracing::warn!(?uid, "replaced bridge instance");
         }
-        self.clients
-            .insert(instance_id.clone(), BridgeClient { uid, proxy });
+        self.clients.insert(
+            instance_id.clone(),
+            BridgeClient {
+                uid,
+                proxy,
+                last_ping_millis: chrono::Utc::now().timestamp_millis(),
+            },
+        );
         tracing::info!(?instance_id, ?uid, "bridge registered");
     }
 
     /// Whether a bridge is currently registered for `uid`.
     pub fn contains_uid(&self, uid: &Uid) -> bool {
         self.by_uid.contains_key(uid)
+    }
+
+    /// Record a `PingBridge` liveness stamp from `sender` (the
+    /// caller's unique bus name, which is the instance id chosen at
+    /// registration). Only the currently registered instance whose
+    /// authenticated uid matches counts; returns that uid on a match,
+    /// otherwise `None`. Liveness only: tracked-domain state lives in
+    /// the enforcer and is never touched here.
+    pub fn note_ping_by_sender(&mut self, sender: &str, uid: Uid, ping_millis: i64) -> Option<Uid> {
+        let instance_id = PluginInstanceId::new(sender);
+        let client = self.clients.get_mut(&instance_id)?;
+        if client.uid != uid {
+            return None;
+        }
+        client.last_ping_millis = ping_millis;
+        Some(client.uid)
+    }
+
+    /// Last recorded ping (wall-clock millis) for `uid`'s registered
+    /// bridge, if any.
+    pub fn last_ping_millis_for_uid(&self, uid: Uid) -> Option<i64> {
+        let instance_id = self.by_uid.get(&uid)?;
+        self.clients.get(instance_id).map(|c| c.last_ping_millis)
     }
 
     /// Remove a bridge registration; returns its uid when it was present.
@@ -391,6 +427,7 @@ mod tests {
             BridgeClient {
                 uid,
                 proxy: proxy.clone(),
+                last_ping_millis: 0,
             },
         );
         registry.by_uid.insert(uid, newer.clone());
@@ -399,11 +436,62 @@ mod tests {
         assert!(registry.contains_uid(&uid));
         assert!(!registry.clients.contains_key(&older));
 
-        registry
-            .clients
-            .insert(newer.clone(), BridgeClient { uid, proxy });
+        registry.clients.insert(
+            newer.clone(),
+            BridgeClient {
+                uid,
+                proxy,
+                last_ping_millis: 0,
+            },
+        );
         assert_eq!(registry.unregister(&newer), Some(uid));
         assert!(!registry.contains_uid(&uid));
+    }
+
+    // Given a registered bridge instance ":1.42" for uid 1000, When a
+    // ping is noted by sender, Then only the matching sender+uid pair
+    // stamps liveness; unknown senders and mismatched uids are no-ops.
+    #[tokio::test]
+    async fn note_ping_by_sender_stamps_only_matching_instance_for_uid() {
+        use crate::blocking::test_support::{bridge_proxy_at, spawn_private_bus};
+
+        let Some(bus) = spawn_private_bus() else {
+            eprintln!(
+                "skipping note_ping_by_sender_stamps_only_matching_instance_for_uid: dbus-daemon not available"
+            );
+            return;
+        };
+        let Some(proxy) = bridge_proxy_at(bus.address()).await else {
+            eprintln!(
+                "skipping note_ping_by_sender_stamps_only_matching_instance_for_uid: cannot build bridge proxy"
+            );
+            return;
+        };
+        let mut registry = BridgeRegistry::new();
+        let instance = PluginInstanceId::new(":1.42");
+        registry.clients.insert(
+            instance.clone(),
+            BridgeClient {
+                uid: Uid(1000),
+                proxy,
+                last_ping_millis: 0,
+            },
+        );
+        registry.by_uid.insert(Uid(1000), instance);
+
+        assert_eq!(
+            registry.note_ping_by_sender(":1.42", Uid(1000), 111),
+            Some(Uid(1000))
+        );
+        assert_eq!(registry.last_ping_millis_for_uid(Uid(1000)), Some(111));
+
+        assert_eq!(registry.note_ping_by_sender(":1.99", Uid(1000), 222), None);
+        assert_eq!(registry.note_ping_by_sender(":1.42", Uid(1001), 222), None);
+        assert_eq!(
+            registry.last_ping_millis_for_uid(Uid(1000)),
+            Some(111),
+            "rejected pings must not move liveness"
+        );
     }
 
     // Given a DomainEvent subscription that fails to establish, When

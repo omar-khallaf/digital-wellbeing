@@ -334,6 +334,126 @@ mod tests {
         assert_eq!(closed_domain_millis(&pool, "example.com").await, 90_000);
     }
 
+    /// Given a tracked domain, when a bridge ping lands 4 minutes in
+    /// (registry liveness stamp only), then tracked confirmation is
+    /// UNCHANGED: ping is liveness, not focus confirmation, and must
+    /// not mask a missed unfocus. No flush, no accrual restart, no
+    /// buffered rows. A Flush tick 4 minutes later (confirmation age
+    /// 8min, ping age 4min) still skips the probe on ping freshness,
+    /// keeps the domain tracked, and accrual stays continuous.
+    #[tokio::test]
+    async fn bridge_ping_is_liveness_only_and_tick_skips_probe() {
+        use crate::blocking::test_support::setup_with_bridge_registry;
+        let bridge_registry = Arc::new(RwLock::new(crate::dbus::BridgeRegistry::new()));
+        let instance_id = PluginInstanceId::new("bridge-ping-liveness");
+        if !register_proxy_bridge(&bridge_registry, Uid(1000), instance_id.clone()).await {
+            eprintln!(
+                "skipping bridge_ping_is_liveness_only_and_tick_skips_probe: dbus-daemon not available"
+            );
+            return;
+        }
+        let (_tmp, pool, mut actor, _rx, _blocked) =
+            setup_with_bridge_registry(bridge_registry.clone()).await;
+
+        actor.handle_event(focus("example.com")).await;
+        let (start, confirmed) = {
+            let tracked = actor.current_domains.get(&Uid(1000)).expect("tracked");
+            (tracked.start_millis, tracked.confirmed_millis)
+        };
+
+        actor.clock.advance(Duration::minutes(4));
+        let ping_at = actor.clock.now().timestamp_millis();
+        assert_eq!(
+            bridge_registry.write().await.note_ping_by_sender(
+                instance_id.as_str(),
+                Uid(1000),
+                ping_at
+            ),
+            Some(Uid(1000))
+        );
+
+        let tracked = actor
+            .current_domains
+            .get(&Uid(1000))
+            .expect("still tracked after ping");
+        assert_eq!(tracked.start_millis, start, "ping must not restart accrual");
+        assert_eq!(
+            tracked.confirmed_millis, confirmed,
+            "ping must not refresh focus confirmation"
+        );
+        assert_eq!(
+            closed_domain_millis(&pool, "example.com").await,
+            0,
+            "ping must not flush closed usage"
+        );
+        assert_eq!(actor.event_buffer.len(), 0, "pings are never buffered");
+
+        // When 4 more minutes pass and the Flush tick fires, then the
+        // ping (4min old) is fresh even though confirmation (8min) is
+        // stale: no probe against the unreachable proxy bridge, the
+        // domain stays tracked, and the tick flush closes 8 minutes.
+        actor.clock.advance(Duration::minutes(4));
+        actor
+            .handle_internal_event(InternalEvent::Flush(None), "test tick")
+            .await;
+        assert!(
+            bridge_registry.read().await.contains_uid(&Uid(1000)),
+            "ping-fresh tracked domain must not be probed/unregistered"
+        );
+        assert!(actor.current_domains.contains_key(&Uid(1000)));
+        assert_eq!(closed_domain_millis(&pool, "example.com").await, 480_000);
+
+        // When 1 more minute passes and focus ends, then total closed
+        // usage is a continuous 9 minutes: no double-count, no gap.
+        actor.clock.advance(Duration::minutes(1));
+        actor
+            .handle_event(PlatformEvent::DomainUnfocus { uid: Uid(1000) })
+            .await;
+        assert_eq!(closed_domain_millis(&pool, "example.com").await, 540_000);
+        assert!(actor.current_domains.is_empty());
+    }
+
+    /// Given a registered bridge with a fresh ping but no tracked
+    /// domain, when the Flush tick fires, then the bridge is alive
+    /// and currently unfocused: no probe, no unregister, no seed.
+    #[tokio::test]
+    async fn ping_fresh_untracked_bridge_skips_tick_probe() {
+        use crate::blocking::test_support::setup_with_bridge_registry;
+        let bridge_registry = Arc::new(RwLock::new(crate::dbus::BridgeRegistry::new()));
+        let instance_id = PluginInstanceId::new("bridge-ping-untracked");
+        if !register_proxy_bridge(&bridge_registry, Uid(1000), instance_id.clone()).await {
+            eprintln!(
+                "skipping ping_fresh_untracked_bridge_skips_tick_probe: dbus-daemon not available"
+            );
+            return;
+        }
+        let (_tmp, _pool, mut actor, _rx, _blocked) =
+            setup_with_bridge_registry(bridge_registry.clone()).await;
+
+        // Given a ping recorded at t0 in registry liveness.
+        let t0 = actor.clock.now().timestamp_millis();
+        assert_eq!(
+            bridge_registry
+                .write()
+                .await
+                .note_ping_by_sender(instance_id.as_str(), Uid(1000), t0),
+            Some(Uid(1000))
+        );
+
+        // When 4 minutes pass and the Flush tick fires, then the ping
+        // is fresh, so no probe is attempted against the unreachable
+        // proxy bridge: registration survives and nothing is seeded.
+        actor.clock.advance(Duration::minutes(4));
+        actor
+            .handle_internal_event(InternalEvent::Flush(None), "test tick")
+            .await;
+        assert!(
+            bridge_registry.read().await.contains_uid(&Uid(1000)),
+            "ping-fresh untracked bridge must not be probed/unregistered"
+        );
+        assert!(actor.current_domains.is_empty());
+    }
+
     #[tokio::test]
     async fn domain_tick_re_evaluation_expires_time_limit() {
         // Given a 1-minute TimeLimit policy for example.com.
