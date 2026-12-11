@@ -1,6 +1,6 @@
 //! Shared D-Bus constants for the Digital Wellbeing system.
-//! Single source of truth for all bus names, object paths, signal names,
-//! and property names used across daemon, GUI, and plugin IPC.
+//! Single source of truth for all bus names, object paths, and
+//! signal names used across daemon, GUI, and plugin IPC.
 
 // ── Daemon (Controller) interface ────────────────────────────────────────────
 
@@ -45,7 +45,8 @@ pub const USAGE_UPDATED_SIGNAL: &str = "UsageUpdated";
 /// the payload is the post-change [`GET_BRIDGE_STATUS_METHOD`] truth
 /// for that uid. Additive wire change: older GUIs ignore the unknown
 /// signal, and a newer GUI against an older daemon simply never
-/// receives it (its fetches keep the flag current).
+/// receives it — bridge transitions then only move the GUI flag on
+/// initial/full fetches and its subscription heal reads.
 pub const BRIDGE_STATUS_CHANGED_SIGNAL: &str = "BridgeStatusChanged";
 
 // ── Method names on the Controller interface ─────────────────────────────────
@@ -131,11 +132,6 @@ pub const GET_PRE_MIDNIGHT_SEED_FOR_USER_METHOD: &str = "GetPreMidnightSeedForUs
 
 /// Name of the unified `event` signal.
 pub const EVENT_SIGNAL: &str = "Event";
-
-// ── Property names ───────────────────────────────────────────────────────────
-
-/// Read-only property on the Plugin interface exposing current session state.
-pub const CURRENT_SESSION_PROPERTY: &str = "CurrentSession";
 
 // ═════════════════════════════════════════════════════════════════════════════
 // Unified event signal.
@@ -247,30 +243,6 @@ pub const DOMAIN_EVENT_STRUCT_FIELD_COUNT: usize = 3;
 /// `t` = blocked_since (uint64).
 /// Must match C++ tuple type in handleGetBlockedAppsReply (dbus_thread.cpp).
 pub const BLOCKED_APP_SIGNATURE: &str = "(sxyt)";
-
-// ═════════════════════════════════════════════════════════════════════════════
-// FocusChanged constants.
-// ═════════════════════════════════════════════════════════════════════════════
-
-pub const FOCUS_TAG_DESKTOP: u32 = 0;
-
-pub const FOCUS_TAG_APP: u32 = 1;
-
-pub const FOCUS_TAG_BLOCKED: u32 = 2;
-
-pub const FOCUS_FIELD_TAG: usize = 0;
-
-pub const FOCUS_FIELD_APP_ID: usize = 1;
-
-pub const FOCUS_FIELD_TITLE: usize = 2;
-
-pub const FOCUS_FIELD_PID: usize = 3;
-
-pub const FOCUS_FIELD_UID: usize = 4;
-
-pub const FOCUS_STRUCT_FIELD_COUNT: usize = 5;
-
-pub const FOCUS_STRUCT_SIGNATURE: &str = "(ussuu)";
 
 #[cfg(test)]
 mod tests {

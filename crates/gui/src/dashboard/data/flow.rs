@@ -6,7 +6,7 @@
 //! - `PolicyChanged` → full fetch via `fetch_all` (static cache invalidated)
 //! - `AppBlocked` → blocked apps only, patches `data.blocked`
 //! - `DomainBlocked` → blocked domains only, patches `data.blocked_domains`
-//! - `UsageUpdated` → today's summaries/day-events/bridge only
+//! - `UsageUpdated` → today's summaries/day-events only
 //! - `BridgeStatusChanged` → bridge flag only, patched from the payload
 //!
 //! Fetches run only while the Dashboard screen is active; while hidden
@@ -83,8 +83,9 @@ pub fn spawn_dashboard_flow(
     vm_tx: watch::Sender<Option<Arc<DashboardViewModel>>>,
 ) {
     // Fetches stay on the uid-free daemon surface (caller identity
-    // comes from SO_PEERCRED); `state.uid` only filters
-    // `BridgeStatusChanged` payloads (see the variant doc).
+    // comes from SO_PEERCRED); `state.uid` filters
+    // `BridgeStatusChanged` payloads (see the variant doc) and is
+    // passed as both uids for the caller-scoped heal re-read.
     tokio::spawn(async move {
         let (signal_tx, mut signal_rx) = tokio::sync::mpsc::unbounded_channel::<FlowSignal>();
         let mut proxy_subscribed = false;
@@ -188,6 +189,30 @@ pub fn spawn_dashboard_flow(
                     }
                     Err(_) => {
                         warn!("dashboard flow: proxy for signals timed out");
+                    }
+                }
+                // Subscription heal: a bridge transition missed while
+                // the signal streams were down (death/resubscribe
+                // window) is closed by one caller-scoped re-read.
+                // The fetch is for this GUI's own uid, so no
+                // payload-uid filtering applies; on error the flag
+                // keeps its last-known value.
+                if proxy_subscribed && current_vm.data.is_some() {
+                    match repo.get_bridge_status().await {
+                        Ok(connected) => {
+                            if patch_bridge_connected(
+                                &mut current_vm,
+                                state.uid,
+                                state.uid,
+                                connected,
+                            ) == BridgePatch::Applied
+                            {
+                                let _ = vm_tx.send(Some(Arc::new(current_vm.clone())));
+                            }
+                        }
+                        Err(e) => {
+                            warn!("dashboard flow: bridge-status heal fetch failed: {e}")
+                        }
                     }
                 }
             }
@@ -394,15 +419,11 @@ async fn do_usage_fetch(
     gen_cnt: &mut u64,
 ) -> bool {
     let today = Utc::now().date_naive();
-    let previous_bridge_connected = vm.data.as_ref().is_some_and(|data| data.bridge_connected);
     let usage = repo
-        .fetch_usage(
-            DateRange {
-                start: today,
-                end: today,
-            },
-            previous_bridge_connected,
-        )
+        .fetch_usage(DateRange {
+            start: today,
+            end: today,
+        })
         .await;
     if fetch_gen != *gen_cnt {
         return false;
@@ -410,7 +431,6 @@ async fn do_usage_fetch(
     let Some(ref mut data) = vm.data else {
         return false;
     };
-    data.bridge_connected = usage.bridge_connected;
     data.day_events = usage.day_events;
     data.day_seed = usage.day_seed;
     data.category_summary = usage.category_summary;

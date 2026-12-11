@@ -6,12 +6,12 @@ use tokio::sync::RwLock;
 use crate::platform::{Platform, PlatformEvent};
 
 mod bridge;
-mod manager;
+mod plugin;
 
 pub use bridge::{
     BridgeManagerClient, BridgeProxy, DomainEventStream, ProbeOutcome, parse_domain_event,
 };
-pub use manager::{PluginManagerClient, PluginManagerProxy, PluginRegistry};
+pub use plugin::{PluginManagerClient, PluginManagerProxy, PluginRegistry};
 
 /// Capacity of the unified platform-event channel. Matches the
 /// per-plugin and per-bridge channels feeding

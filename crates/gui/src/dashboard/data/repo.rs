@@ -262,22 +262,21 @@ impl DashboardRepo {
     }
 
     /// Fetch only the data a `UsageUpdated` tick can have changed:
-    /// today's summaries + day events/seed + bridge status. Blocked
-    /// lists and static metadata are left to their own targeted
-    /// handlers / cache, so the per-minute tick costs 6 calls instead
-    /// of a full fetch. Per-field degradation mirrors `fetch_all`.
-    pub async fn fetch_usage(
-        &self,
-        range: DateRange,
-        previous_bridge_connected: bool,
-    ) -> DashboardUsage {
+    /// today's summaries + day events/seed. Blocked lists, static
+    /// metadata, and bridge status are left to their own targeted
+    /// handlers / cache — bridge transitions arrive via the
+    /// `BridgeStatusChanged` signal (full fetches and the flow's
+    /// subscription heal read the truth), so the per-minute tick
+    /// costs 5 calls instead of a full fetch and never races the
+    /// signal patch with a second writer. Per-field degradation
+    /// mirrors `fetch_all`.
+    pub async fn fetch_usage(&self, range: DateRange) -> DashboardUsage {
         let start = range.start_str();
         let end = range.end_str();
         let today = chrono::Utc::now().date_naive();
         let (day_start_ms, day_end_ms) = crate::dashboard::day_bounds_ms(today);
 
-        let (bridge, day_events, day_seed, cat_summary, app_sum, title_sum) = tokio::join!(
-            self.get_bridge_status(),
+        let (day_events, day_seed, cat_summary, app_sum, title_sum) = tokio::join!(
             self.get_day_events(day_start_ms, day_end_ms),
             self.get_pre_midnight_seed(day_start_ms),
             self.get_category_usage_summary(&start, &end),
@@ -286,7 +285,6 @@ impl DashboardRepo {
         );
 
         DashboardUsage {
-            bridge_connected: bridge_connected_or_last_known(bridge, previous_bridge_connected),
             day_events: day_events.unwrap_or_else(|e| {
                 warn!("dashboard: get_day_events failed: {e}");
                 vec![]
@@ -359,7 +357,6 @@ pub struct DashboardData {
 /// `DashboardData` fields of the same names.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DashboardUsage {
-    pub bridge_connected: bool,
     pub day_events: Vec<DayEventRow>,
     pub day_seed: Option<(i64, AppClass)>,
     pub category_summary: Vec<CategoryUsageSummary>,
