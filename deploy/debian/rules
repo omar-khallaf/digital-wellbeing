@@ -37,6 +37,7 @@ override_dh_auto_install:
 	# /etc/opt/chrome/native-messaging-hosts on Linux); Firefox distro
 	# builds read /usr/lib/mozilla/native-messaging-hosts.
 	install -Dm755 target/release/wellbeing-bridge debian/wellbeing-bridge/usr/lib/wellbeing/bridge/wellbeing-bridge
+	ln -sf wellbeing-bridge debian/wellbeing-bridge/usr/lib/wellbeing/bridge/wellbeing-bridge-serve
 	install -d debian/wellbeing-bridge/usr/share/wellbeing/extension/chromium \
 		debian/wellbeing-bridge/usr/share/wellbeing/extension/firefox
 	cp -r extension/.output/chrome-mv3/. debian/wellbeing-bridge/usr/share/wellbeing/extension/chromium/
@@ -46,7 +47,7 @@ override_dh_auto_install:
 		debian/wellbeing-bridge/usr/lib/mozilla/native-messaging-hosts
 	# &&-chained, plus an ID length guard: a pipeline reports only its
 	# last stage, so a failed sha256sum must not yield an empty-ID manifest.
-	bridge_path=/usr/lib/wellbeing/bridge/wellbeing-bridge && \
+	bridge_path=/usr/lib/wellbeing/bridge/wellbeing-bridge-serve && \
 	ext_path=/usr/share/wellbeing/extension/chromium && \
 	ext_id=$$(printf %s "$$ext_path" | sha256sum | cut -c1-32 | tr '0123456789abcdef' 'abcdefghijklmnop') && \
 	[ $${#ext_id} -eq 32 ] && \

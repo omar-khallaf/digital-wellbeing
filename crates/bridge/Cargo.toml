@@ -24,9 +24,14 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 zbus.workspace = true
 zvariant.workspace = true
 futures = "0.3"
+clap.workspace = true
+sha2 = "0.11"
+libc = "0.2"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 zbus.workspace = true
 wellbeing-core = { path = "../core" }
+serde_json.workspace = true
+sha2 = "0.11"
 tempfile = "3"

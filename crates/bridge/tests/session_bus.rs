@@ -131,6 +131,7 @@ struct FakeBridge {
 fn spawn_fake_bridge(session_address: &str, system_address: &str) -> FakeBridge {
     let mut child = ChildGuard(
         Command::new(env!("CARGO_BIN_EXE_wellbeing-bridge"))
+            .arg("serve")
             .env("DBUS_SESSION_BUS_ADDRESS", session_address)
             .env("DBUS_SYSTEM_BUS_ADDRESS", system_address)
             .stdin(Stdio::piped())

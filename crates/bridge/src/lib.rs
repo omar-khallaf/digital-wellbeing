@@ -12,4 +12,5 @@ pub mod daemon_client;
 pub mod domain;
 pub mod extension_msg;
 pub mod focused;
+pub mod install;
 pub mod native_messaging;

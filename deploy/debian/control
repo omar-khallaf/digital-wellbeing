@@ -66,7 +66,7 @@ Description: Digital Wellbeing native-messaging bridge
  .
  This is the dynamic glibc build for distro browsers; Flatpak
  browsers cannot exec it and should use the static bridge installed
- by deploy/native-messaging/install.sh instead. Load the Chromium
+ by `wellbeing-bridge install --flatpak <app-id>` instead. Load the Chromium
  extension unpacked from /usr/share/wellbeing/extension/chromium;
  its extension ID is derived from that path and baked into the
  packaged manifests.

@@ -1,15 +1,37 @@
 //! wellbeing-bridge binary wiring.
 //!
-//! Browser-spawned native-messaging host: stdin frames in, stdout
-//! frames out, every log line to stderr. Stdin EOF (browser closed
-//! the port) cancels the shared token and the process exits 0.
-//! Single-instance semantics (Q10, OPEN-7 default): no lockfile —
-//! the browser guarantees one spawn per profile connection and the
-//! daemon's replace-on-register is the arbiter if two browsers race.
+//! Dispatch (argv shape → mode):
+//! - no arguments → print long help to stdout, exit 0 (a bare
+//!   terminal run never starts the server).
+//! - argv[0] basename `wellbeing-bridge-serve` → serve mode,
+//!   regardless of following arguments, unless argv[1] is an
+//!   explicit `serve`/`install` subcommand (explicit wins, so
+//!   `wellbeing-bridge-serve install …` installs) or a top-level
+//!   `-h`/`--help`/`--version` flag (those stay top-level).
+//! - argv[1] `serve` → native-messaging server mode (an optional
+//!   browser origin positional is consumed and logged).
+//! - argv[1] `install` → per-user manifest installer.
+//! - `--help`/`-h`/`help`/`--version` → clap handling, exit 0.
+//! - anything else (unknown subcommand or flag, including a bare
+//!   binary spawned with only a `chrome-extension://` origin) →
+//!   clap error, exit 2. Manifests must point at the serve entry;
+//!   there is no origin-argument auto-serve.
+//!
+//! Server mode: browser-spawned native-messaging host — stdin
+//! frames in, stdout frames out, every log line to stderr. Stdin
+//! EOF (browser closed the port) cancels the shared token and the
+//! process exits 0. Single-instance semantics (Q10, OPEN-7
+//! default): no lockfile — the browser guarantees one spawn per
+//! profile connection and the daemon's replace-on-register is the
+//! arbiter if two browsers race.
 
+use std::ffi::OsString;
+use std::path::Path;
+use std::process::ExitCode;
 use std::sync::Arc;
 
 use anyhow::Result;
+use clap::{CommandFactory, Parser, Subcommand};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
@@ -17,10 +39,133 @@ use wellbeing_bridge::bridge_server::{LinkState, apply_extension_message};
 use wellbeing_bridge::bus_resolution;
 use wellbeing_bridge::daemon_client;
 use wellbeing_bridge::focused::SharedFocusedState;
+use wellbeing_bridge::install::InstallArgs;
 use wellbeing_bridge::native_messaging::{read_message_text, write_message_text};
 
-#[tokio::main]
-async fn main() -> Result<()> {
+const SERVE_ARGV0_BASENAME: &str = "wellbeing-bridge-serve";
+
+/// Native-messaging host for the Digital Wellbeing browser extension,
+/// plus its per-user manifest installer.
+///
+/// The native-messaging server starts only via the `serve`
+/// subcommand or by invoking this binary as `wellbeing-bridge-serve`
+/// (manifests point at that serve entry). A bare run prints this help.
+#[derive(Parser)]
+#[command(
+    name = "wellbeing-bridge",
+    version,
+    propagate_version = true,
+    about = "Native-messaging host (serve) and per-user manifest installer (install) for Digital Wellbeing",
+    long_about = "Native-messaging host for the Digital Wellbeing browser extension, plus its per-user manifest installer.\n\nServe triggers: the explicit `serve` subcommand, or invoking this binary under the name `wellbeing-bridge-serve` (the entry manifests point at). A bare run prints this help instead of starting the server."
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Mode>,
+}
+
+#[derive(Subcommand)]
+enum Mode {
+    /// Run the native-messaging server (browser-spawned; stdin/stdout framing).
+    ///
+    /// Starts when invoked as `wellbeing-bridge serve` or under the
+    /// name `wellbeing-bridge-serve`. Manifests must point at the
+    /// serve entry; spawning the bare binary with only a browser
+    /// origin argument is an error.
+    Serve(ServeArgs),
+    /// Install per-user native-messaging manifests.
+    ///
+    /// Writes Chrome/Chromium/Firefox/Brave (or Flatpak) manifests
+    /// under $HOME pointing at the serve entry, and optionally the
+    /// GUI desktop entry. See `wellbeing-bridge install --help`.
+    ///
+    /// Note: a bridge copy alone in ~/.local/share/wellbeing/bin does
+    /// not self-discover the extension — use a packaged layout or
+    /// pass --extension-dir / $WELLBEING_EXTENSION_DIR.
+    Install(InstallArgs),
+}
+
+#[derive(clap::Args, Debug)]
+struct ServeArgs {
+    /// Browser origin argument (chrome-extension://…), consumed and logged only.
+    origin: Option<String>,
+}
+
+fn print_long_help() {
+    let help = Cli::command().disable_colored_help(true).render_long_help();
+    println!("{help}");
+}
+
+fn argv0_is_serve_name(argv0: &OsString) -> bool {
+    Path::new(argv0)
+        .file_name()
+        .is_some_and(|name| name == SERVE_ARGV0_BASENAME)
+}
+
+fn main() -> ExitCode {
+    let mut argv: Vec<OsString> = std::env::args_os().collect();
+    let first_arg = argv.get(1).map(|arg| arg.to_string_lossy().into_owned());
+    let explicit_subcommand = matches!(first_arg.as_deref(), Some("serve" | "install"));
+    // Top-level help/version flags stay top-level even through the
+    // serve-named entry point.
+    let top_level_flag = matches!(first_arg.as_deref(), Some("-h" | "--help" | "--version"));
+    let argv0_serve = argv.first().is_some_and(argv0_is_serve_name);
+
+    // Bare terminal run: help, never the server. The serve-named
+    // entry point is exempt — a browser spawn through the symlink
+    // carries no arguments and must serve.
+    if argv.len() < 2 && !argv0_serve {
+        print_long_help();
+        return ExitCode::SUCCESS;
+    }
+    if argv0_serve && !explicit_subcommand && !top_level_flag {
+        argv.insert(1, OsString::from("serve"));
+    }
+
+    let cli = match Cli::try_parse_from(&argv) {
+        Ok(cli) => cli,
+        Err(error) => {
+            let _ = error.print();
+            return ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(2));
+        }
+    };
+
+    match cli.command {
+        Some(Mode::Serve(args)) => run_server(args.origin.as_deref()),
+        Some(Mode::Install(args)) => match wellbeing_bridge::install::run(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("wellbeing-bridge install: error: {error}");
+                ExitCode::from(1)
+            }
+        },
+        None => {
+            print_long_help();
+            ExitCode::SUCCESS
+        }
+    }
+}
+
+fn run_server(origin: Option<&str>) -> ExitCode {
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("wellbeing-bridge: failed to start runtime: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match runtime.block_on(server_main(origin)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("wellbeing-bridge: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn server_main(origin: Option<&str>) -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -28,6 +173,10 @@ async fn main() -> Result<()> {
         )
         .with_writer(std::io::stderr)
         .init();
+
+    if let Some(origin) = origin {
+        info!(origin = %origin, "native-messaging origin argument");
+    }
 
     let token = CancellationToken::new();
     let focused = SharedFocusedState::new();

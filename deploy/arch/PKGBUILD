@@ -125,7 +125,7 @@ package_wellbeing-gui() {
 }
 
 package_wellbeing-bridge() {
-  pkgdesc="Digital Wellbeing native-messaging bridge (dynamic glibc build for distro browsers; Flatpak browsers use the static bridge from deploy/native-messaging/install.sh)"
+  pkgdesc="Digital Wellbeing native-messaging bridge (dynamic glibc build for distro browsers; Flatpak browsers use the static bridge via wellbeing-bridge install --flatpak <app-id>)"
   depends=(
     'digital-wellbeing-common'
     'dbus'
@@ -143,6 +143,7 @@ package_wellbeing-bridge() {
 
   install -Dm755 target/release/wellbeing-bridge \
     "$pkgdir/usr/lib/wellbeing/bridge/wellbeing-bridge"
+  ln -sf wellbeing-bridge "$pkgdir/usr/lib/wellbeing/bridge/wellbeing-bridge-serve"
   install -d "$pkgdir/usr/share/wellbeing/extension/chromium" \
     "$pkgdir/usr/share/wellbeing/extension/firefox"
   cp -r extension/.output/chrome-mv3/. "$pkgdir/usr/share/wellbeing/extension/chromium/"
@@ -154,7 +155,7 @@ package_wellbeing-bridge() {
   # The Chrome directory also covers Brave (brave-core overrides
   # DIR_NATIVE_MESSAGING to /etc/opt/chrome/native-messaging-hosts on
   # Linux); Firefox distro builds read /usr/lib/mozilla/...
-  local _bridge_path="/usr/lib/wellbeing/bridge/wellbeing-bridge"
+  local _bridge_path="/usr/lib/wellbeing/bridge/wellbeing-bridge-serve"
   local _ext_path="/usr/share/wellbeing/extension/chromium"
   local _ext_id
   _ext_id=$(printf %s "$_ext_path" | sha256sum | cut -c1-32 | tr '0123456789abcdef' 'abcdefghijklmnop')

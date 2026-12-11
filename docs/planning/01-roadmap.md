@@ -293,7 +293,7 @@ and let the daemon subscribe.
       cleans up any pending domain state for that uid. When the bridge
       reappears, full re-registration restores tracking.
 - [x] **Native messaging manifest:** per-user JSON installed by
-      `deploy/native-messaging/install.sh` (no sudo) into
+      `wellbeing-bridge install` (no sudo) into
       `~/.config/google-chrome/NativeMessagingHosts/`,
       `~/.config/chromium/NativeMessagingHosts/`, and/or
       `~/.mozilla/native-messaging-hosts/` (per-user paths supersede the

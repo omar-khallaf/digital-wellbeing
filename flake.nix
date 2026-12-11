@@ -212,13 +212,12 @@
           # ship lib/mozilla/native-messaging-hosts/*.json, which the
           # wrapper symlinks under MOZ_SYSTEM_DIR/native-messaging-hosts.
           bridgePostInstall = extensionPkg: ''
-            mkdir -p $out/share/wellbeing/deploy
             mkdir -p $out/share/wellbeing/extension/chromium $out/share/wellbeing/extension/firefox
             cp -r ${extensionPkg}/share/wellbeing/extension/chromium/. $out/share/wellbeing/extension/chromium/
             cp -r ${extensionPkg}/share/wellbeing/extension/firefox/. $out/share/wellbeing/extension/firefox/
-            cp -r deploy/native-messaging $out/share/wellbeing/deploy/native-messaging
+            ln -s wellbeing-bridge $out/bin/wellbeing-bridge-serve
             mkdir -p $out/lib/mozilla/native-messaging-hosts
-            printf '{"name":"com.wellbeing.bridge","description":"Digital Wellbeing domain bridge","path":"%s/bin/wellbeing-bridge","type":"stdio","allowed_extensions":["wellbeing-bridge@digital-wellbeing.khallaf.uk"]}\n' "$out" > "$out/lib/mozilla/native-messaging-hosts/com.wellbeing.bridge.json"
+            printf '{"name":"com.wellbeing.bridge","description":"Digital Wellbeing domain bridge","path":"%s/bin/wellbeing-bridge-serve","type":"stdio","allowed_extensions":["wellbeing-bridge@digital-wellbeing.khallaf.uk"]}\n' "$out" > "$out/lib/mozilla/native-messaging-hosts/com.wellbeing.bridge.json"
           '';
         in
         rec {
@@ -287,8 +286,10 @@
             # No pkg-config/native inputs: the bridge dep tree
             # (wellbeing-core, tokio, zbus/zvariant, serde) is pure Rust
             # with no -sys crates, unlike the daemon's systemd/wayland
-            # buildInputs. The install helper takes the absolute store
-            # binary path explicitly via its required --bridge flag.
+            # buildInputs. Per-user manifests are written by the
+            # packaged binary itself (`wellbeing-bridge install`); it
+            # discovers the store extension via its exe-relative
+            # share/ layout.
             # RUSTFLAGS env wins over the cargo setup hook's target
             # rustflags, giving self-contained (crt-static) linking for
             # the musl target.
@@ -522,8 +523,9 @@
                   description = ''
                     Bridge package to install and reference from the
                     native-messaging manifests when bridge.enable is true.
-                    Must ship bin/wellbeing-bridge,
-                    share/wellbeing/extension/chromium, and
+                    Must ship bin/wellbeing-bridge (plus the
+                    bin/wellbeing-bridge-serve symlink the manifests
+                    point at), share/wellbeing/extension/chromium, and
                     lib/mozilla/native-messaging-hosts/com.wellbeing.bridge.json.
                     The default wellbeing-bridge is a static musl
                     binary: this pure-Rust bridge has no NSS, DNS, or
@@ -601,7 +603,7 @@
               chromeBridgeManifest = builtins.toJSON {
                 name = "com.wellbeing.bridge";
                 description = "Digital Wellbeing domain bridge";
-                path = "${cfg.bridge.package}/bin/wellbeing-bridge";
+                path = "${cfg.bridge.package}/bin/wellbeing-bridge-serve";
                 type = "stdio";
                 allowed_origins = [ "chrome-extension://${bridgeExtensionId}/" ];
               };
@@ -609,7 +611,7 @@
               firefoxBridgeManifest = builtins.toJSON {
                 name = "com.wellbeing.bridge";
                 description = "Digital Wellbeing domain bridge";
-                path = "${cfg.bridge.package}/bin/wellbeing-bridge";
+                path = "${cfg.bridge.package}/bin/wellbeing-bridge-serve";
                 type = "stdio";
                 allowed_extensions = [ "wellbeing-bridge@digital-wellbeing.khallaf.uk" ];
               };
