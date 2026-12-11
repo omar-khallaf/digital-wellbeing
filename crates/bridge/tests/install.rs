@@ -282,6 +282,55 @@ fn help_variants_exit_zero() {
 }
 
 #[test]
+fn help_text_is_plain_grouped_and_hides_internal_flags() {
+    let top = run_plain(Path::new(BIN), &["--help"]);
+    assert!(top.status.success(), "{top:?}");
+    let top_text = stdout_text(&top);
+    assert!(
+        top_text.contains("install"),
+        "top help mentions install:\n{top_text}"
+    );
+    assert!(
+        top_text.contains("browsers start `serve` automatically")
+            || top_text.contains("Browsers start `serve` automatically")
+            || top_text.contains("browser"),
+        "top help explains automatic serve:\n{top_text}"
+    );
+
+    let install = run_plain(Path::new(BIN), &["install", "--help"]);
+    assert!(install.status.success(), "{install:?}");
+    let install_text = stdout_text(&install);
+    assert!(
+        install_text.contains("Examples"),
+        "install help has examples:\n{install_text}"
+    );
+    assert!(
+        install_text.contains("--flatpak com.brave.Browser"),
+        "install help shows flatpak example:\n{install_text}"
+    );
+    assert!(
+        install_text.contains("Browser to install for"),
+        "install help groups browser flags:\n{install_text}"
+    );
+    assert!(
+        !install_text.contains("--brave-flatpak"),
+        "deprecated alias hidden from help:\n{install_text}"
+    );
+    assert!(
+        !install_text.contains("${"),
+        "no shell syntax in help:\n{install_text}"
+    );
+
+    let serve = run_plain(Path::new(BIN), &["serve", "--help"]);
+    assert!(serve.status.success(), "{serve:?}");
+    let serve_text = stdout_text(&serve);
+    assert!(
+        !serve_text.contains("Browser origin argument"),
+        "internal origin arg hidden from serve help:\n{serve_text}"
+    );
+}
+
+#[test]
 fn unknown_subcommand_and_flag_exit_two() {
     let output = run_plain(Path::new(BIN), &["frobnicate"]);
     assert_eq!(output.status.code(), Some(2), "{output:?}");

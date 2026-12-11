@@ -10,96 +10,130 @@ use clap::Args;
 
 use super::InstallError;
 
-/// Install per-user native-messaging manifests for com.wellbeing.bridge
-/// (Chrome/Chromium, Firefox, Brave, or a Chromium-family Flatpak).
-/// Writes only under $HOME; refuses to run as root.
+/// Arguments for the `install` subcommand; see `install --help` for
+/// the grouped, example-led presentation.
 #[derive(Args, Debug, Default)]
 pub struct InstallArgs {
-    /// Absolute path to the wellbeing-bridge binary. Default:
-    /// $WELLBEING_BRIDGE_PATH, else this executable.
-    #[arg(long, value_name = "ABS_PATH")]
-    pub bridge: Option<PathBuf>,
-
-    /// Explicit Chrome-family extension ID. Wins over the ID computed
-    /// from --extension-dir (a note is printed). Required for a
-    /// Chrome/Brave manifest when no extension directory is given or
-    /// discovered.
-    #[arg(long = "chrome-extension-id", value_name = "ID")]
-    pub chrome_extension_id: Option<String>,
-
-    /// Absolute path of the built, unpacked Chromium-family extension
-    /// directory. Default: $WELLBEING_EXTENSION_DIR, else the packaged
-    /// share extension next to this executable, else the dev-tree
-    /// build output. In --flatpak mode the directory is copied into
-    /// the sandbox and the ID computed from the inside path.
-    #[arg(long = "extension-dir", value_name = "ABS_PATH")]
-    pub extension_dir: Option<PathBuf>,
-
-    /// Select Chrome/Chromium. Default (no selector): Chrome+Firefox.
-    #[arg(long)]
+    /// Install for Chrome/Chromium instead of the default Chrome + Firefox.
+    #[arg(long, help_heading = "Browser to install for")]
     pub chrome: bool,
 
-    /// Select Firefox. Default (no selector): Chrome+Firefox.
-    #[arg(long)]
+    /// Install for Firefox instead of the default Chrome + Firefox.
+    #[arg(long, help_heading = "Browser to install for")]
     pub firefox: bool,
 
-    /// Also write the native Brave manifest (opt-in selector, not part
-    /// of the default).
-    #[arg(long)]
+    /// Also install for Brave instead of the default Chrome + Firefox.
+    #[arg(long, help_heading = "Browser to install for")]
     pub brave: bool,
 
-    /// Write the manifest for a Chromium-family browser installed as a
-    /// Flatpak and copy bridge+extension into
-    /// ~/.var/app/<app-id>/config/wellbeing/. Known app ids
-    /// (com.brave.Browser, org.chromium.Chromium, com.google.Chrome,
-    /// com.microsoft.Edge, com.vivaldi.Vivaldi) resolve their config
-    /// subdir and extensions scheme. Firefox Flatpak ids are refused.
-    #[arg(long, value_name = "APP_ID")]
+    /// Install for a browser that runs as a Flatpak, given its app id.
+    ///
+    /// The bridge and extension are copied into the Flatpak sandbox
+    /// (~/.var/app/<app-id>/config/wellbeing/). Known app ids —
+    /// com.brave.Browser, org.chromium.Chromium, com.google.Chrome,
+    /// com.microsoft.Edge, com.vivaldi.Vivaldi — pick their config
+    /// folder and extensions-page name automatically. Firefox
+    /// Flatpaks are refused: find an app id with `flatpak list`.
+    #[arg(long, value_name = "APP_ID", help_heading = "Browser to install for")]
     pub flatpak: Option<String>,
 
-    /// Relative manifest directory under the sandbox config dir, for
-    /// unknown --flatpak app ids. Absolute paths and `.`/`..`
-    /// components are refused.
-    #[arg(long = "flatpak-config-subdir", value_name = "REL_PATH")]
-    pub flatpak_config_subdir: Option<String>,
-
-    /// URL scheme of the browser's extensions page, for unknown
-    /// --flatpak app ids (default: chrome).
-    #[arg(long = "flatpak-extensions-scheme", value_name = "SCHEME")]
-    pub flatpak_extensions_scheme: Option<String>,
-
-    /// Deprecated alias for --flatpak com.brave.Browser. An explicit
-    /// --flatpak app id wins over the alias default.
-    #[arg(long = "brave-flatpak")]
+    /// Deprecated alias for --flatpak com.brave.Browser.
+    #[arg(long = "brave-flatpak", hide = true)]
     pub brave_flatpak: bool,
 
-    /// Copy the bridge to
-    /// ${XDG_DATA_HOME:-~/.local/share}/wellbeing/bin/wellbeing-bridge
-    /// (plus a wellbeing-bridge-serve symlink beside it) and point
-    /// manifests at the symlink. Ignored with --flatpak. Without it,
-    /// manifests point at a serve symlink under the same install dir
-    /// targeting the resolved bridge. Note: the copied binary alone
-    /// in that bin dir does not self-discover the extension — use a
-    /// packaged layout or pass --extension-dir /
-    /// $WELLBEING_EXTENSION_DIR.
-    #[arg(long = "install-bridge")]
+    /// Bridge binary the manifests point at (auto-detected: this one).
+    ///
+    /// Default: $WELLBEING_BRIDGE_PATH, else this executable. Set
+    /// only if auto-detection picks the wrong binary.
+    #[arg(
+        long,
+        value_name = "ABS_PATH",
+        help_heading = "Locations — auto-detected, override only if needed"
+    )]
+    pub bridge: Option<PathBuf>,
+
+    /// Built extension folder (auto-detected; set only if that fails).
+    ///
+    /// Default: $WELLBEING_EXTENSION_DIR, else the packaged extension
+    /// next to this executable, else the dev-tree build output. With
+    /// --flatpak the folder is copied into the sandbox and the
+    /// extension ID is computed from the copy's path there.
+    #[arg(
+        long = "extension-dir",
+        value_name = "ABS_PATH",
+        help_heading = "Locations — auto-detected, override only if needed"
+    )]
+    pub extension_dir: Option<PathBuf>,
+
+    /// Extension ID for Chrome-family browsers (auto-computed).
+    ///
+    /// Wins over the ID computed from --extension-dir (a note is
+    /// printed). Required for a Chrome/Brave manifest when no
+    /// extension folder is given or found.
+    #[arg(
+        long = "chrome-extension-id",
+        value_name = "ID",
+        help_heading = "Locations — auto-detected, override only if needed"
+    )]
+    pub chrome_extension_id: Option<String>,
+
+    /// Config folder inside the Flatpak sandbox (unknown app ids only).
+    ///
+    /// Relative folder holding the browser's manifests, for app ids
+    /// not listed under --flatpak. Absolute paths and `.`/`..` parts
+    /// are refused.
+    #[arg(
+        long = "flatpak-config-subdir",
+        value_name = "REL_PATH",
+        help_heading = "Flatpak only"
+    )]
+    pub flatpak_config_subdir: Option<String>,
+
+    /// Extensions-page name for the Flatpak browser (unknown ids only).
+    ///
+    /// URL scheme of the browser's extensions page, e.g. brave or
+    /// chrome. Default: chrome.
+    #[arg(
+        long = "flatpak-extensions-scheme",
+        value_name = "SCHEME",
+        help_heading = "Flatpak only"
+    )]
+    pub flatpak_extensions_scheme: Option<String>,
+
+    /// With --flatpak: leave Flatpak permissions alone; print commands.
+    ///
+    /// Do not apply (or even check) the Flatpak user overrides;
+    /// print them as manual next steps instead.
+    #[arg(long = "no-overrides", help_heading = "Flatpak only")]
+    pub no_overrides: bool,
+
+    /// Copy the bridge into ~/.local/share/wellbeing/bin/ and use the copy.
+    ///
+    /// Also places the `wellbeing-bridge-serve` name browsers launch
+    /// beside the copy. Ignored with --flatpak. Without it, manifests
+    /// point at that same name in the same folder, linked to the
+    /// resolved bridge. That folder follows $XDG_DATA_HOME when set,
+    /// else ~/.local/share. Note: a copied bridge alone there cannot
+    /// find the extension — use a packaged layout or pass
+    /// --extension-dir.
+    #[arg(long = "install-bridge", help_heading = "Other")]
     pub install_bridge: bool,
 
-    /// Install the wellbeing-gui desktop entry and icon under
-    /// ${XDG_DATA_HOME:-~/.local/share}. Requires --gui. Not a browser
-    /// selector: default browser selection still applies.
-    #[arg(long)]
+    /// Also add the GUI to your app menu (needs --gui); picks no browser.
+    ///
+    /// Installs the wellbeing-gui desktop entry and icon under
+    /// ~/.local/share/ (or $XDG_DATA_HOME if set). Requires --gui.
+    /// Does not select a browser: the default Chrome + Firefox
+    /// still applies.
+    #[arg(long, help_heading = "Other")]
     pub desktop: bool,
 
-    /// Absolute path to the wellbeing-gui binary for the installed
-    /// desktop entry's Exec line. Requires --desktop.
-    #[arg(long, value_name = "ABS_PATH")]
+    /// Path to wellbeing-gui for the app-menu entry (with --desktop).
+    ///
+    /// Absolute path written into the installed desktop entry's Exec
+    /// line. Requires --desktop.
+    #[arg(long, value_name = "ABS_PATH", help_heading = "Other")]
     pub gui: Option<PathBuf>,
-
-    /// With --flatpak: do not apply (or even probe) the flatpak user
-    /// overrides; print them as manual next steps instead.
-    #[arg(long = "no-overrides")]
-    pub no_overrides: bool,
 }
 
 /// Which manifests this run writes. Constructed from the raw flags:

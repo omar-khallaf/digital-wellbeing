@@ -14,8 +14,8 @@
 //! - `--help`/`-h`/`help`/`--version` → clap handling, exit 0.
 //! - anything else (unknown subcommand or flag, including a bare
 //!   binary spawned with only a `chrome-extension://` origin) →
-//!   clap error, exit 2. Manifests must point at the serve entry;
-//!   there is no origin-argument auto-serve.
+//!   clap error, exit 2. Manifests must point at the bridge command
+//!   browsers launch; there is no origin-argument auto-serve.
 //!
 //! Server mode: browser-spawned native-messaging host — stdin
 //! frames in, stdout frames out, every log line to stderr. Stdin
@@ -44,49 +44,77 @@ use wellbeing_bridge::native_messaging::{read_message_text, write_message_text};
 
 const SERVE_ARGV0_BASENAME: &str = "wellbeing-bridge-serve";
 
-/// Native-messaging host for the Digital Wellbeing browser extension,
-/// plus its per-user manifest installer.
+/// Browser bridge for Digital Wellbeing: you run `install` yourself;
+/// browsers start `serve` automatically.
 ///
-/// The native-messaging server starts only via the `serve`
-/// subcommand or by invoking this binary as `wellbeing-bridge-serve`
-/// (manifests point at that serve entry). A bare run prints this help.
+/// Connects the Digital Wellbeing browser extension to the daemon,
+/// relaying browser usage data. You run only `install`, once, to set
+/// up your browser. Browsers start `serve` automatically whenever
+/// they connect — also under the `wellbeing-bridge-serve` name — so
+/// you normally never run `serve` yourself. Running with no
+/// arguments prints this help and exits.
 #[derive(Parser)]
 #[command(
     name = "wellbeing-bridge",
     version,
     propagate_version = true,
-    about = "Native-messaging host (serve) and per-user manifest installer (install) for Digital Wellbeing",
-    long_about = "Native-messaging host for the Digital Wellbeing browser extension, plus its per-user manifest installer.\n\nServe triggers: the explicit `serve` subcommand, or invoking this binary under the name `wellbeing-bridge-serve` (the entry manifests point at). A bare run prints this help instead of starting the server."
+    about = "Browser bridge for Digital Wellbeing: you run `install` yourself; browsers start `serve` automatically",
+    long_about = "Connects the Digital Wellbeing browser extension to the daemon, relaying browser usage data.\n\nYou run only `install`, once, to set up your browser. Browsers start `serve` automatically whenever they connect — also under the `wellbeing-bridge-serve` name — so you normally never run `serve` yourself.\n\nRunning with no arguments prints this help and exits."
 )]
 struct Cli {
     #[command(subcommand)]
     command: Option<Mode>,
 }
 
+/// Shown after the long `install` help (`install --help` only).
+const INSTALL_EXAMPLES: &str = "\
+Examples:
+  # Chrome + Firefox — the default, just run:
+  wellbeing-bridge install
+
+  # Native Brave (not Flatpak):
+  wellbeing-bridge install --brave
+
+  # A browser that runs as a Flatpak. APP_ID is the flatpak
+  # app id; find it with: flatpak list
+  wellbeing-bridge install --flatpak com.brave.Browser
+
+  # Only if auto-detection fails, say where the extension is:
+  wellbeing-bridge install --extension-dir /path/to/built/extension
+
+Good to know:
+  - The extension build for your browser is matched automatically;
+    there is nothing to choose.
+  - The extension location is auto-detected (packaged install or
+    dev build); the location flags are overrides only.
+  - Run as your normal user; this refuses to run as root.";
+
 #[derive(Subcommand)]
 enum Mode {
-    /// Run the native-messaging server (browser-spawned; stdin/stdout framing).
+    /// Browsers start this automatically; you normally never run it.
     ///
-    /// Starts when invoked as `wellbeing-bridge serve` or under the
-    /// name `wellbeing-bridge-serve`. Manifests must point at the
-    /// serve entry; spawning the bare binary with only a browser
-    /// origin argument is an error.
+    /// Runs the connection between your browser and the daemon.
+    /// Browsers launch it as `wellbeing-bridge serve` or under the
+    /// `wellbeing-bridge-serve` name. Spawning the bare binary with
+    /// only a browser origin argument is an error.
     Serve(ServeArgs),
-    /// Install per-user native-messaging manifests.
+    /// Set up your browser to talk to Digital Wellbeing.
     ///
-    /// Writes Chrome/Chromium/Firefox/Brave (or Flatpak) manifests
-    /// under $HOME pointing at the serve entry, and optionally the
-    /// GUI desktop entry. See `wellbeing-bridge install --help`.
+    /// Writes the browser manifests for Chrome/Chromium, Firefox,
+    /// Brave, or a Flatpak browser, pointing them at the bridge
+    /// command browsers launch. Optionally also adds the GUI to
+    /// your app menu.
     ///
-    /// Note: a bridge copy alone in ~/.local/share/wellbeing/bin does
-    /// not self-discover the extension — use a packaged layout or
-    /// pass --extension-dir / $WELLBEING_EXTENSION_DIR.
+    /// With no browser flag, Chrome + Firefox are set up. Run this
+    /// as your normal user; it refuses to run as root.
+    #[command(after_long_help = INSTALL_EXAMPLES)]
     Install(InstallArgs),
 }
 
 #[derive(clap::Args, Debug)]
 struct ServeArgs {
-    /// Browser origin argument (chrome-extension://…), consumed and logged only.
+    /// Internal browser origin argument, consumed and logged only.
+    #[arg(hide = true)]
     origin: Option<String>,
 }
 
