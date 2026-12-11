@@ -1,3 +1,6 @@
 /target
 .direnv/
 .blackboard
+extension/node_modules/
+extension/.output/
+extension/.wxt/

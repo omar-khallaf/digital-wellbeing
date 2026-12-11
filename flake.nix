@@ -210,9 +210,11 @@
           # consumes: programs.firefox.nativeMessagingHosts packages must
           # ship lib/mozilla/native-messaging-hosts/*.json, which the
           # wrapper symlinks under MOZ_SYSTEM_DIR/native-messaging-hosts.
-          bridgePostInstall = ''
+          bridgePostInstall = extensionPkg: ''
             mkdir -p $out/share/wellbeing/deploy
-            cp -r extension $out/share/wellbeing/extension
+            mkdir -p $out/share/wellbeing/extension/chromium $out/share/wellbeing/extension/firefox
+            cp -r ${extensionPkg}/share/wellbeing/extension/chromium/. $out/share/wellbeing/extension/chromium/
+            cp -r ${extensionPkg}/share/wellbeing/extension/firefox/. $out/share/wellbeing/extension/firefox/
             cp -r deploy/native-messaging $out/share/wellbeing/deploy/native-messaging
             mkdir -p $out/lib/mozilla/native-messaging-hosts
             printf '{"name":"com.wellbeing.bridge","description":"Digital Wellbeing domain bridge","path":"%s/bin/wellbeing-bridge","type":"stdio","allowed_extensions":["wellbeing-bridge@digital-wellbeing.khallaf.uk"]}\n' "$out" > "$out/lib/mozilla/native-messaging-hosts/com.wellbeing.bridge.json"
@@ -246,6 +248,32 @@
             };
           };
 
+          wellbeing-extension = pkgs.buildNpmPackage {
+            pname = "wellbeing-extension";
+            version = "0.1.0";
+            src = ./extension;
+            npmDepsHash = "sha256-XGkmG3fSgI59mc5JOJOSQMOxux8AtvZQdDj2s1DVGpA=";
+            nodejs = pkgs.nodejs_22;
+            buildPhase = ''
+              runHook preBuild
+              ./node_modules/.bin/wxt build -b chrome
+              ./node_modules/.bin/wxt build -b firefox --mv3
+              runHook postBuild
+            '';
+            installPhase = ''
+              runHook preInstall
+              mkdir -p $out/share/wellbeing/extension/chromium $out/share/wellbeing/extension/firefox
+              cp -r .output/chrome-mv3/. $out/share/wellbeing/extension/chromium/
+              cp -r .output/firefox-mv3/. $out/share/wellbeing/extension/firefox/
+              runHook postInstall
+            '';
+            meta = with pkgs.lib; {
+              description = "Digital Wellbeing browser extension (WXT-built, unpacked)";
+              license = licenses.mit;
+              platforms = platforms.linux;
+            };
+          };
+
           wellbeing-bridge = staticMuslRustPlatform.buildRustPackage {
             pname = "wellbeing-bridge";
             version = "0.1.0";
@@ -264,9 +292,10 @@
             # rustflags, giving self-contained (crt-static) linking for
             # the musl target.
             RUSTFLAGS = "-C target-feature=+crt-static";
+            buildInputs = [ wellbeing-extension ];
             doCheck = false;
             dontStrip = false;
-            postInstall = bridgePostInstall;
+            postInstall = bridgePostInstall wellbeing-extension;
             meta = with pkgs.lib; {
               description = "Digital Wellbeing native-messaging bridge (static musl)";
               license = licenses.mit;

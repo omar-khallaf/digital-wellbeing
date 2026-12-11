@@ -25,7 +25,9 @@ Build-Depends: debhelper-compat (= 13),
  libglib2.0-dev,
  libre2-dev,
  libmuparser-dev,
- liblcms2-dev
+ liblcms2-dev,
+ nodejs,
+ npm
 Standards-Version: 4.7.0
 Vcs-Browser: https://github.com/omar/digital-wellbeing
 Vcs-Git: https://github.com/omar/digital-wellbeing.git

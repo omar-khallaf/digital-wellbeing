@@ -7,7 +7,7 @@ pkgname=(
   'wellbeing-hyprland-plugin'
 )
 pkgver=0.1.0
-pkgrel=2
+pkgrel=3
 pkgdesc="Digital Wellbeing for Wayland — system daemon, GUI, native-messaging bridge, Hyprland plugin"
 arch=('x86_64' 'aarch64')
 url="https://github.com/omar/digital-wellbeing"
@@ -19,6 +19,8 @@ depends=(
 )
 makedepends=(
   'cargo'
+  'nodejs'
+  'npm'
   'cmake'
   'ninja'
   'gcc'
@@ -41,6 +43,15 @@ build() {
 
   # Rust workspace (daemon + gui + bridge + core)
   cargo build --release -p wellbeing-daemon -p wellbeing-gui -p wellbeing-bridge --workspace
+
+  # Browser extension (WXT): npm ci runs online under makepkg, then
+  # build both targets. Built output is packaged by
+  # package_wellbeing-bridge() below.
+  cd "$srcdir/$pkgbase/extension"
+  npm ci
+  npx wxt build -b chrome
+  npx wxt build -b firefox --mv3
+  cd "$srcdir/$pkgbase"
 
   # Hyprland compositor plugin (preset-driven superbuild root)
   cd plugins/hyprland
@@ -134,9 +145,10 @@ package_wellbeing-bridge() {
 
   install -Dm755 target/release/wellbeing-bridge \
     "$pkgdir/usr/lib/wellbeing/bridge/wellbeing-bridge"
-  install -d "$pkgdir/usr/share/wellbeing/extension"
-  cp -r extension/chromium "$pkgdir/usr/share/wellbeing/extension/"
-  cp -r extension/firefox "$pkgdir/usr/share/wellbeing/extension/"
+  install -d "$pkgdir/usr/share/wellbeing/extension/chromium" \
+    "$pkgdir/usr/share/wellbeing/extension/firefox"
+  cp -r extension/.output/chrome-mv3/. "$pkgdir/usr/share/wellbeing/extension/chromium/"
+  cp -r extension/.output/firefox-mv3/. "$pkgdir/usr/share/wellbeing/extension/firefox/"
 
   # System-wide native-messaging manifests. The Chromium extension ID is
   # computed here, at package-build time, from the packaged extension
