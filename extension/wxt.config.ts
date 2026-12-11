@@ -8,7 +8,19 @@ export default defineConfig({
       permissions: ['tabs', 'nativeMessaging'],
       host_permissions: ['<all_urls>'],
       incognito: 'spanning',
-      action: { default_title: 'Digital Wellbeing — domain tracking' },
+      icons: {
+        '16': 'icons/icon-16.png',
+        '32': 'icons/icon-32.png',
+        '48': 'icons/icon-48.png',
+        '128': 'icons/icon-128.png',
+      },
+      action: {
+        default_title: 'Digital Wellbeing — domain tracking',
+        default_icon: {
+          '16': 'icons/icon-16.png',
+          '32': 'icons/icon-32.png',
+        },
+      },
       ...(isFirefox
         ? {
             browser_specific_settings: {

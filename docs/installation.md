@@ -129,7 +129,7 @@ sudo systemctl enable --now digital-wellbeing-daemon.service
 ```
 
 The bridge package pre-installs the same system-wide manifests
-(§2.1 paths) pointing at its serve entry
+(§2.1 paths) pointing at the bridge command browsers launch
 (`/usr/lib/wellbeing/bridge/wellbeing-bridge-serve`). Load the
 extension unpacked from `/usr/share/wellbeing/extension/chromium`
 (Developer mode + **Allow in Incognito**); Firefox temp-loads
@@ -237,7 +237,8 @@ System-wide manifests do not apply inside a Flatpak sandbox,
 and a sandboxed browser cannot exec a host binary. The
 installer's `--flatpak <app-id>` mode copies the bridge +
 extension into `~/.var/app/<app-id>/config/wellbeing/`, writes
-the sandbox manifest pointing at the in-sandbox serve entry,
+the sandbox manifest pointing at the in-sandbox
+`wellbeing-bridge-serve`,
 computes the ID from that path, and applies the D-Bus talk
 overrides. Zero flags beyond the app id — the packaged binary
 discovers its packaged extension, and a cargo-built binary in
@@ -286,6 +287,11 @@ connected**; browse ~2 minutes → **Reports** shows domain
 usage; a block policy you create applies on visit; an
 Incognito/private window is tracked only with the allow-private
 toggle on.
+
+Digital Wellbeing's icon may appear pinned in the toolbar. To
+move it into the extensions (puzzle) menu, open that menu and
+click the pin icon on **Digital Wellbeing** — a one-time browser
+preference; no setting in Digital Wellbeing controls it.
 
 ## 8. Troubleshooting
 
