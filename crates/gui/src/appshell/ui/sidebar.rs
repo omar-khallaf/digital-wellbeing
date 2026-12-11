@@ -105,11 +105,13 @@ impl RenderOnce for Sidebar {
             .footer(
                 SidebarFooter::new().child(
                     v_flex()
+                        .w_full()
                         .gap_2()
                         .child(status_row(cx, daemon_connected, &self.conn_label))
                         .child(status_row(cx, bridge_connected, &self.bridge_label))
                         .child(
                             Button::new("theme-toggle")
+                                .w_full()
                                 .ghost()
                                 .small()
                                 .label(if Theme::global(cx).is_dark() {
