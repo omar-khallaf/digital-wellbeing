@@ -1,5 +1,5 @@
-// Digital Wellbeing — background (MV3 service worker on Chromium;
-// MV3 event-page script on Firefox). Port of
+// Digital Wellbeing — background (Chromium: MV3 module service
+// worker; Firefox: MV3, built with `wxt build -b firefox --mv3`). Port of
 // extension/{chromium,firefox}/background.js unified via wxt/browser.
 // FORCED (WXT loader): all browser.* use + listener registration inside
 // defineBackground main(); WXT imports entrypoints in Node (fake-browser)
@@ -7,8 +7,8 @@
 import { browser } from 'wxt/browser';
 
 export default defineBackground({
-  // Chrome MV3: module service worker. Firefox MV3: event-page
-  // script, still under the module type in its manifest.
+  // MV3 on both targets (see header): the module type serves
+  // Chromium's service worker and Firefox's background script alike.
   type: 'module',
   main() {
     const BRIDGE_HOST = 'com.wellbeing.bridge';
@@ -263,9 +263,9 @@ export default defineBackground({
       }
     });
 
-    // Incognito-access check: Firefox promise form may open the
+    // Incognito-access check: the Firefox promise form may open the
     // fail-closed gate above; the Chromium branch opens it
-    // synchronously and only logs (spec §4.2/§5).
+    // synchronously, no check needed there (spec §4.2/§5).
     if (import.meta.env.FIREFOX) {
       (async () => {
         try {
@@ -283,14 +283,11 @@ export default defineBackground({
         }
       })();
     } else {
-      // Chromium: no incognito gate (spec §4.2) — open synchronously so
-      // no block push can observe the fail-closed initial value.
+      // Chromium spanning incognito: the extension runs in private
+      // windows per the manifest, so there is no gate to resolve.
+      // Open synchronously so no block push can observe the
+      // fail-closed initial value.
       allowedIncognitoAccess = true;
-      if (typeof browser.extension?.isAllowedIncognitoAccess === 'function') {
-        browser.extension.isAllowedIncognitoAccess((allowed) => {
-          console.log('Digital Wellbeing: allowed in incognito windows:', allowed);
-        });
-      }
     }
 
     rebuildStateFromBrowser()

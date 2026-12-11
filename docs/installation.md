@@ -288,6 +288,11 @@ usage; a block policy you create applies on visit; an
 Incognito/private window is tracked only with the allow-private
 toggle on.
 
+Click the Digital Wellbeing toolbar icon — the popup should read
+'Connected to the daemon' with no OFF badge; if it says 'Not
+connected to the daemon', confirm `wellbeing-daemon` is running
+and reload the extension.
+
 Digital Wellbeing's icon may appear pinned in the toolbar. To
 move it into the extensions (puzzle) menu, open that menu and
 click the pin icon on **Digital Wellbeing** — a one-time browser
