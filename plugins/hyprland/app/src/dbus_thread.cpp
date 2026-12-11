@@ -172,6 +172,84 @@ auto DbusThread::onGetFocusState(sd_bus_message *msg, void *userdata, sd_bus_err
     return r < 0 ? r : 0;
 }
 
+/// Synchronous Notify on the session bus, bounded to 5s (the sd-bus default
+/// is 25s; the explicit value wins over any bus/env default) so a hung
+/// notification server cannot stall this thread — a local daemon replies in
+/// ms. `error` must be SD_BUS_ERROR_NULL-initialized. False ⇒ error set:
+/// FAILED for build failures, otherwise sd_bus_call's error verbatim.
+static auto callNotify(sd_bus *sess, const char *title, const char *body, sd_bus_error *error) -> bool {
+    constexpr uint64_t NOTIFY_TIMEOUT_USEC = 5'000'000;
+
+    sd_bus_message *call = nullptr;
+    int r = sd_bus_message_new_method_call(sess, &call, "org.freedesktop.Notifications",
+                                           "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "Notify");
+    if (r < 0) {
+        sd_bus_error_set(error, SD_BUS_ERROR_FAILED, "NotifyUser: cannot create Notify call");
+        return false;
+    }
+
+    r = sd_bus_message_append(call, "susss", "digital-wellbeing", 0U, "", title, body);
+    if (r >= 0) {
+        r = sd_bus_message_open_container(call, 'a', "s");
+    }
+    if (r >= 0) {
+        r = sd_bus_message_close_container(call);
+    }
+    if (r >= 0) {
+        r = sd_bus_message_open_container(call, 'a', "{sv}");
+    }
+    if (r >= 0) {
+        r = sd_bus_message_close_container(call);
+    }
+    if (r >= 0) {
+        r = sd_bus_message_append(call, "i", static_cast<int32_t>(-1));
+    }
+    if (r < 0) {
+        sd_bus_message_unref(call);
+        sd_bus_error_set(error, SD_BUS_ERROR_FAILED, "NotifyUser: cannot build Notify call");
+        return false;
+    }
+
+    sd_bus_message *reply = nullptr;
+    r = sd_bus_call(sess, call, NOTIFY_TIMEOUT_USEC, error, &reply);
+    sd_bus_message_unref(call);
+    if (reply != nullptr) {
+        sd_bus_message_unref(reply);
+    }
+    if (r < 0 && sd_bus_error_is_set(error) == 0) {
+        sd_bus_error_set(error, SD_BUS_ERROR_FAILED, "NotifyUser: Notify call failed");
+    }
+    return r >= 0 && sd_bus_error_is_set(error) == 0;
+}
+
+// NotifyUser(title, body) — deliberate exception to the async-only rule above:
+// the caller needs an ack/error before it records its once-a-day throttle, and
+// this is the one local session-bus call. No payload is returned; a timeout
+// surfaces as an error reply, so the caller does not record the throttle and
+// retries next tick.
+auto DbusThread::onNotifyUser(sd_bus_message *msg, void *userdata, sd_bus_error * /*unused*/) -> int {
+    auto *self = static_cast<DbusThread *>(userdata);
+
+    const char *title = nullptr;
+    const char *body = nullptr;
+    int r = sd_bus_message_read(msg, "ss", &title, &body);
+    if (r < 0 || title == nullptr || body == nullptr) {
+        return sd_bus_reply_method_errorf(msg, SD_BUS_ERROR_INVALID_ARGS, "NotifyUser: expected (title, body) strings");
+    }
+    if (self->m_sessBus == nullptr) {
+        return sd_bus_reply_method_errorf(msg, SD_BUS_ERROR_FAILED, "NotifyUser: session bus unavailable");
+    }
+
+    sd_bus_error error = SD_BUS_ERROR_NULL;
+    if (!callNotify(self->m_sessBus.get(), title, body, &error)) {
+        const int result = sd_bus_reply_method_error(msg, &error);
+        sd_bus_error_free(&error);
+        return result;
+    }
+    sd_bus_error_free(&error);
+    return sd_bus_reply_method_return(msg, "");
+}
+
 // ═════════════════════════════════════════════════════════════════════════════
 // Generic bus-selection async reply
 // ═════════════════════════════════════════════════════════════════════════════
@@ -407,6 +485,7 @@ void DbusThread::run() {
     static const sd_bus_vtable manager_vtable[] = {
         SD_BUS_VTABLE_START(0),
         SD_BUS_METHOD("GetFocusState", "", "v", &DbusThread::onGetFocusState, SD_BUS_VTABLE_UNPRIVILEGED),
+        SD_BUS_METHOD("NotifyUser", "ss", "", &DbusThread::onNotifyUser, SD_BUS_VTABLE_UNPRIVILEGED),
         SD_BUS_SIGNAL("Event", "v", 0),
         SD_BUS_VTABLE_END,
     };

@@ -7,7 +7,8 @@
 // The daemon may live on either bus; m_daemonBus tracks which one.
 // Bus selection is performed asynchronously via the event loop
 // (NameOwnerChanged events and async method calls) so no synchronous
-// D-Bus call ever blocks this thread.
+// D-Bus call ever blocks this thread — except NotifyUser, the one
+// bounded (5s) synchronous session-bus call; see onNotifyUser.
 //
 // All sd-* resources are RAII-managed via unique_ptr with custom deleters.
 // =============================================================================
@@ -108,6 +109,7 @@ class DbusThread {
     static auto onLogindSignal(sd_bus_message *msg, void *userdata, sd_bus_error *ret_error) -> int;
     static auto onScreenSaverSignal(sd_bus_message *msg, void *userdata, sd_bus_error *ret_error) -> int;
     static auto onGetFocusState(sd_bus_message *msg, void *userdata, sd_bus_error *ret_error) -> int;
+    static auto onNotifyUser(sd_bus_message *msg, void *userdata, sd_bus_error *ret_error) -> int;
     /// Generic handler for async bus-selection replies (NameHasOwner / StartServiceByName).
     static auto onBusSelectReply(sd_bus_message *msg, void *userdata, sd_bus_error *ret_error) -> int;
 
