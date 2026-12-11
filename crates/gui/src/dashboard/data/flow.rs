@@ -281,11 +281,16 @@ async fn do_full_fetch(
     gen_cnt: &mut u64,
 ) -> bool {
     let today = Utc::now().date_naive();
+    // No last-known value before the first full fetch lands.
+    let previous_bridge_connected = vm.data.as_ref().is_some_and(|data| data.bridge_connected);
     match repo
-        .fetch_all(DateRange {
-            start: today,
-            end: today,
-        })
+        .fetch_all(
+            DateRange {
+                start: today,
+                end: today,
+            },
+            previous_bridge_connected,
+        )
         .await
     {
         Ok(data) => {
@@ -318,11 +323,15 @@ async fn do_usage_fetch(
     gen_cnt: &mut u64,
 ) -> bool {
     let today = Utc::now().date_naive();
+    let previous_bridge_connected = vm.data.as_ref().is_some_and(|data| data.bridge_connected);
     let usage = repo
-        .fetch_usage(DateRange {
-            start: today,
-            end: today,
-        })
+        .fetch_usage(
+            DateRange {
+                start: today,
+                end: today,
+            },
+            previous_bridge_connected,
+        )
         .await;
     if fetch_gen != *gen_cnt {
         return false;

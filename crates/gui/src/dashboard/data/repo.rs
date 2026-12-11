@@ -40,6 +40,21 @@ struct DashboardStaticCache {
     app_categories: Option<Vec<AppCategoryRow>>,
 }
 
+/// Resolve a bridge-status fetch against the last-known value.
+///
+/// A successful fetch always wins; a failed fetch (D-Bus error or
+/// timeout) preserves `previous_bridge_connected` so a transient
+/// error cannot flip a healthy "Connected" to disconnected.
+fn bridge_connected_or_last_known(result: Result<bool>, previous_bridge_connected: bool) -> bool {
+    match result {
+        Ok(connected) => connected,
+        Err(e) => {
+            warn!("dashboard: get_bridge_status failed: {e}");
+            previous_bridge_connected
+        }
+    }
+}
+
 impl DashboardRepo {
     pub fn new(bus: BusManager) -> Self {
         Self {
@@ -170,7 +185,11 @@ impl DashboardRepo {
     /// App/title/category summary fields arrive pre-sorted by total_millis DESC
     /// (GROUP BY + ORDER BY in SQL via the generated `total_millis`
     /// column) — no GUI-side sorting or aggregation needed.
-    pub async fn fetch_all(&self, range: DateRange) -> Result<DashboardData> {
+    pub async fn fetch_all(
+        &self,
+        range: DateRange,
+        previous_bridge_connected: bool,
+    ) -> Result<DashboardData> {
         let start = range.start_str();
         let end = range.end_str();
 
@@ -210,10 +229,7 @@ impl DashboardRepo {
                 warn!("dashboard: get_blocked_domains failed: {e}");
                 vec![]
             }),
-            bridge_connected: bridge.unwrap_or_else(|e| {
-                warn!("dashboard: get_bridge_status failed: {e}");
-                false
-            }),
+            bridge_connected: bridge_connected_or_last_known(bridge, previous_bridge_connected),
             day_events: day_events.unwrap_or_else(|e| {
                 warn!("dashboard: get_day_events failed: {e}");
                 vec![]
@@ -250,7 +266,11 @@ impl DashboardRepo {
     /// lists and static metadata are left to their own targeted
     /// handlers / cache, so the per-minute tick costs 6 calls instead
     /// of a full fetch. Per-field degradation mirrors `fetch_all`.
-    pub async fn fetch_usage(&self, range: DateRange) -> DashboardUsage {
+    pub async fn fetch_usage(
+        &self,
+        range: DateRange,
+        previous_bridge_connected: bool,
+    ) -> DashboardUsage {
         let start = range.start_str();
         let end = range.end_str();
         let today = chrono::Utc::now().date_naive();
@@ -266,10 +286,7 @@ impl DashboardRepo {
         );
 
         DashboardUsage {
-            bridge_connected: bridge.unwrap_or_else(|e| {
-                warn!("dashboard: get_bridge_status failed: {e}");
-                false
-            }),
+            bridge_connected: bridge_connected_or_last_known(bridge, previous_bridge_connected),
             day_events: day_events.unwrap_or_else(|e| {
                 warn!("dashboard: get_day_events failed: {e}");
                 vec![]
@@ -348,4 +365,28 @@ pub struct DashboardUsage {
     pub category_summary: Vec<CategoryUsageSummary>,
     pub app_summary: Vec<AppUsageSummary>,
     pub title_summary: Vec<TitleUsageSummary>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bridge_connected_or_last_known;
+
+    // Given a successful bridge-status fetch
+    // When the result is resolved against the last-known value
+    // Then the fetched value wins in both directions.
+    #[test]
+    fn bridge_status_success_always_wins() {
+        assert!(bridge_connected_or_last_known(Ok(true), false));
+        assert!(!bridge_connected_or_last_known(Ok(false), true));
+    }
+
+    // Given a failed bridge-status fetch (D-Bus error or timeout)
+    // When the result is resolved against the last-known value
+    // Then the last-known value is preserved (initial false stays false).
+    #[test]
+    fn bridge_status_error_preserves_last_known() {
+        let err = || Err(anyhow::anyhow!("timeout: get_bridge_status"));
+        assert!(bridge_connected_or_last_known(err(), true));
+        assert!(!bridge_connected_or_last_known(err(), false));
+    }
 }
