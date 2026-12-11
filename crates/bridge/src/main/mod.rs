@@ -58,8 +58,15 @@ const SERVE_ARGV0_BASENAME: &str = "wellbeing-bridge-serve";
     name = "wellbeing-bridge",
     version,
     propagate_version = true,
-    about = "Browser bridge for Digital Wellbeing: you run `install` yourself; browsers start `serve` automatically",
-    long_about = "Connects the Digital Wellbeing browser extension to the daemon, relaying browser usage data.\n\nYou run only `install`, once, to set up your browser. Browsers start `serve` automatically whenever they connect — also under the `wellbeing-bridge-serve` name — so you normally never run `serve` yourself.\n\nRunning with no arguments prints this help and exits."
+    about = "Browser bridge for Digital Wellbeing: you run `install` yourself; \
+        browsers start `serve` automatically",
+    long_about = "Connects the Digital Wellbeing browser extension \
+        to the daemon, relaying browser usage data.\n\n\
+        You run only `install`, once, to set up your browser. Browsers \
+        start `serve` automatically whenever they connect — also under \
+        the `wellbeing-bridge-serve` name — so you normally never run \
+        `serve` yourself.\n\n\
+        Running with no arguments prints this help and exits."
 )]
 struct Cli {
     #[command(subcommand)]

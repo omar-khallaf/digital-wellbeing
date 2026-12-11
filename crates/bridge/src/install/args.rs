@@ -210,7 +210,8 @@ fn validate_config_subdir(raw: &str) -> Result<String, InstallError> {
     }
     if subdir.is_empty() || subdir == "." || subdir == ".." {
         return Err(InstallError::refused(format!(
-            "--flatpak-config-subdir must be a non-empty relative path without . or .. components (got: '{subdir}')"
+            "--flatpak-config-subdir must be a non-empty relative path \
+            without . or .. components (got: '{subdir}')"
         )));
     }
     if subdir.split('/').any(|part| part == "." || part == "..") {
@@ -228,7 +229,8 @@ fn validate_extensions_scheme(raw: &str) -> Result<String, InstallError> {
         || raw.contains(':')
     {
         return Err(InstallError::refused(format!(
-            "--flatpak-extensions-scheme must be a plain URL scheme like brave or chrome (got: '{raw}')"
+            "--flatpak-extensions-scheme must be a plain URL scheme \
+            like brave or chrome (got: '{raw}')"
         )));
     }
     Ok(raw.to_owned())
@@ -243,7 +245,9 @@ pub(crate) fn resolve_flatpak_target(
 ) -> Result<FlatpakTarget, InstallError> {
     if is_firefox_flatpak_id(app_id) {
         return Err(InstallError::refused(format!(
-            "--flatpak {app_id} is a Firefox app: only Chromium-family Flatpaks are supported (Firefox Flatpak uses a different sandbox layout and is out of scope)"
+            "--flatpak {app_id} is a Firefox app: only Chromium-family \
+            Flatpaks are supported (Firefox Flatpak uses a different \
+            sandbox layout and is out of scope)"
         )));
     }
     if app_id.is_empty() || app_id.chars().any(|ch| ch.is_whitespace()) || app_id.contains('/') {
@@ -257,7 +261,10 @@ pub(crate) fn resolve_flatpak_target(
         None if !known_subdir.is_empty() => known_subdir.to_owned(),
         None => {
             return Err(InstallError::refused(format!(
-                "--flatpak {app_id} is not a known Chromium-family app id; pass --flatpak-config-subdir <relative/path> (the manifest directory under the sandbox config dir, e.g. BraveSoftware/Brave-Browser)"
+                "--flatpak {app_id} is not a known Chromium-family app id; \
+                pass --flatpak-config-subdir <relative/path> (the manifest \
+                directory under the sandbox config dir, e.g. \
+                BraveSoftware/Brave-Browser)"
             )));
         }
     };
@@ -267,7 +274,9 @@ pub(crate) fn resolve_flatpak_target(
         None if !known_scheme.is_empty() => known_scheme.to_owned(),
         None => {
             println!(
-                "note: unknown app id {app_id}: extensions scheme defaults to chrome://extensions; pass --flatpak-extensions-scheme <scheme> if different"
+                "note: unknown app id {app_id}: extensions scheme defaults to \
+                chrome://extensions; pass --flatpak-extensions-scheme <scheme> \
+                if different"
             );
             "chrome".to_owned()
         }
