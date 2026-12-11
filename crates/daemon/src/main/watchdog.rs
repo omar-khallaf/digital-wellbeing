@@ -14,7 +14,7 @@ use wellbeing_core::dbus_constants::{DAEMON_BUS_NAME, DAEMON_OBJECT_PATH};
 use wellbeing_daemon::{
     blocking::InternalEvent, bus_resolution::BusMode, dbus::BridgeRegistry, dbus::DaemonInterface,
     dbus::DaemonInterfaceConfig, dbus::domain::BlockedAppsMap, dbus::domain::BlockedDomainsMap,
-    platform::PlatformEvent, platform::linux::PluginRegistry, store::DbPool,
+    platform::PlatformEvent, platform::linux::PluginRegistry, signal::DaemonSignal, store::DbPool,
 };
 
 #[zbus::proxy(
@@ -46,6 +46,7 @@ pub(crate) fn spawn(
     recovery_bridge_registry: Arc<RwLock<BridgeRegistry>>,
     serving_state: Arc<RwLock<Option<(zbus::Connection, String)>>>,
     shutdown_token: CancellationToken,
+    recovery_signal_tx: tokio::sync::mpsc::Sender<DaemonSignal>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         run(
@@ -59,6 +60,7 @@ pub(crate) fn spawn(
             recovery_bridge_registry,
             serving_state,
             shutdown_token,
+            recovery_signal_tx,
         )
         .await;
     })
@@ -76,6 +78,7 @@ async fn run(
     recovery_bridge_registry: Arc<RwLock<BridgeRegistry>>,
     serving_state: Arc<RwLock<Option<(zbus::Connection, String)>>>,
     shutdown_token: CancellationToken,
+    recovery_signal_tx: tokio::sync::mpsc::Sender<DaemonSignal>,
 ) {
     loop {
         let watch_conn = match connect_to_bus(bus_mode).await {
@@ -125,6 +128,7 @@ async fn run(
                                         &recovery_blocked_domains,
                                         &recovery_bridge_registry,
                                         &shutdown_token,
+                                        &recovery_signal_tx,
                                     ).await;
                                 }
                                 Ok(_) => {}
@@ -163,6 +167,7 @@ async fn attempt_recovery(
     recovery_blocked_domains: &BlockedDomainsMap,
     recovery_bridge_registry: &Arc<RwLock<BridgeRegistry>>,
     shutdown_token: &CancellationToken,
+    recovery_signal_tx: &tokio::sync::mpsc::Sender<DaemonSignal>,
 ) {
     let current_name = serving_state
         .read()
@@ -212,6 +217,7 @@ async fn attempt_recovery(
             blocked_domains: recovery_blocked_domains.clone(),
             tokio_handle: tokio::runtime::Handle::current(),
             policy_tx: recovery_policy_tx.clone(),
+            signal_tx: recovery_signal_tx.clone(),
         });
 
         if let Err(e) = fresh_conn

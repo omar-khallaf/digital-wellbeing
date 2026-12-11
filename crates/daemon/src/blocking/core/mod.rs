@@ -339,19 +339,11 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
         }
     }
 
-    /// Send a state-transition signal (`AppBlocked`/`DomainBlocked`).
-    /// Transitions are emitted once (`was_new` guards) and never
-    /// re-sent, so dropping one would desync consumers until an
-    /// unrelated refetch: try first, then await capacity instead.
+    /// Send a state-transition signal (`AppBlocked`/`DomainBlocked`/
+    /// `BridgeStatusChanged`) via the shared transition sender.
     /// Callers must not hold a map lock across this await.
     async fn emit_transition(&self, signal: DaemonSignal) {
-        match self.signal_tx.try_send(signal) {
-            Ok(()) => {}
-            Err(mpsc::error::TrySendError::Closed(_)) => {}
-            Err(mpsc::error::TrySendError::Full(signal)) => {
-                let _ = self.signal_tx.send(signal).await;
-            }
-        }
+        crate::signal::send_transition(&self.signal_tx, signal).await;
     }
 
     pub async fn run(
@@ -1215,7 +1207,15 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
             }
             TickAction::UnregisterAndForget => {
                 if let Some(instance_id) = &snapshot.instance_id {
-                    self.bridge_registry.write().await.unregister(instance_id);
+                    let connected = {
+                        let mut reg = self.bridge_registry.write().await;
+                        reg.unregister(instance_id);
+                        // Post-call registry truth: a replacement
+                        // bridge registered meanwhile keeps this true.
+                        reg.contains_uid(&uid)
+                    };
+                    self.emit_transition(DaemonSignal::BridgeStatusChanged { uid, connected })
+                        .await;
                 }
                 self.stop_domain_accrual(uid).await;
                 Ok(())

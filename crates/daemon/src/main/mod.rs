@@ -18,11 +18,12 @@ use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 use wellbeing_core::SystemClock;
 use wellbeing_core::dbus_constants::{
-    APP_BLOCKED_SIGNAL, DAEMON_BUS_NAME, DAEMON_INTERFACE, DAEMON_OBJECT_PATH,
-    DOMAIN_BLOCKED_SIGNAL, POLICY_CHANGED_SIGNAL, USAGE_UPDATED_SIGNAL,
+    APP_BLOCKED_SIGNAL, BRIDGE_STATUS_CHANGED_SIGNAL, DAEMON_BUS_NAME, DAEMON_INTERFACE,
+    DAEMON_OBJECT_PATH, DOMAIN_BLOCKED_SIGNAL, POLICY_CHANGED_SIGNAL, USAGE_UPDATED_SIGNAL,
 };
 use wellbeing_core::{
-    AppBlockedSignal, DomainBlockedSignal, PolicyChangedSignal, UsageUpdatedSignal,
+    AppBlockedSignal, BridgeStatusChangedSignal, DomainBlockedSignal, PolicyChangedSignal,
+    UsageUpdatedSignal,
 };
 use wellbeing_daemon::{
     bus_resolution::{self, BusMode, DaemonMode},
@@ -158,6 +159,7 @@ async fn main() -> Result<()> {
     let recovery_registry = platform.registry();
     let recovery_event_tx = platform.event_tx().clone();
     let recovery_policy_tx = policy_tx.clone();
+    let recovery_signal_tx = signal_tx.clone();
     let recovery_blocked_apps = blocked_apps.clone();
     let recovery_blocked_domains = blocked_domains.clone();
     let recovery_bridge_registry = bridge_registry.clone();
@@ -179,6 +181,7 @@ async fn main() -> Result<()> {
         blocked_domains,
         tokio_handle: tokio::runtime::Handle::current(),
         policy_tx,
+        signal_tx: signal_tx.clone(),
     });
     conn.object_server()
         .at(DAEMON_OBJECT_PATH, interface)
@@ -207,6 +210,7 @@ async fn main() -> Result<()> {
         recovery_bridge_registry,
         serving_state.clone(),
         shutdown_token.clone(),
+        recovery_signal_tx,
     );
 
     let dbus_state = serving_state.clone();
@@ -366,6 +370,21 @@ async fn emit_signal(conn: &zbus::Connection, signal: DaemonSignal) {
                 .await
             {
                 error!(error = %e, "Failed to emit usage_updated");
+            }
+        }
+        DaemonSignal::BridgeStatusChanged { uid, connected } => {
+            let payload = BridgeStatusChangedSignal { uid, connected };
+            if let Err(e) = conn
+                .emit_signal(
+                    None::<&str>,
+                    DAEMON_OBJECT_PATH,
+                    DAEMON_INTERFACE,
+                    BRIDGE_STATUS_CHANGED_SIGNAL,
+                    &payload,
+                )
+                .await
+            {
+                error!(error = %e, "Failed to emit bridge_status_changed");
             }
         }
     }

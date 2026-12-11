@@ -131,9 +131,11 @@ impl App {
     }
 
     /// Bridge status for the sidebar footer, from the shell's observed
-    /// copy of the dashboard flag (refreshed by dashboard fetches; a
-    /// bridge connecting on its own may lag until the next dashboard
-    /// refresh).
+    /// copy of the dashboard flag. The flag is kept current by
+    /// dashboard fetches and by `BridgeStatusChanged` signals, which
+    /// patch it even while the Dashboard screen is hidden; it can
+    /// only lag while the daemon subscription itself is down, until
+    /// the reconnect fetch.
     pub(crate) fn bridge_status_label(&self) -> (&'static str, bool) {
         if self.bridge_connected {
             ("Bridge connected", true)

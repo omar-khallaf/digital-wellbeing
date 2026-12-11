@@ -54,6 +54,7 @@ back to `BlockedApps` for initial state and reconciliation.
 | `BlockedAppsChanged` | `{uid: u, app_class: s, blocked: b, reason: u}` | An app is blocked or unblocked. Consumed by plugin (real-time overlay sync) and GUI (dashboard cache invalidation). |
 | `DailyUsageChanged`  | `{uid: u}`                                      | Daily usage data mutated. Consumed by GUI for cache invalidation.                                                   |
 | `PolicyMutated`      | `{uid: u}`                                      | Policy created, updated, or deleted. Consumed by GUI for cache invalidation.                                        |
+| `BridgeStatusChanged` | `{uid: u, connected: b}`                       | A browser bridge registered or unregistered for the uid (payload is the post-change `GetBridgeStatus` truth). Consumed by GUI to keep the sidebar bridge flag current even while the Dashboard is hidden. Additive: older GUIs ignore it. |
 
 ### D-Bus Message Size Limits
 

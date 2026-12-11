@@ -7,10 +7,15 @@
 //! - `AppBlocked` → blocked apps only, patches `data.blocked`
 //! - `DomainBlocked` → blocked domains only, patches `data.blocked_domains`
 //! - `UsageUpdated` → today's summaries/day-events/bridge only
+//! - `BridgeStatusChanged` → bridge flag only, patched from the payload
 //!
 //! Fetches run only while the Dashboard screen is active; while hidden
 //! the flow marks itself dirty and the activation refresh (sent by
-//! `App::switch_tab`) performs one catch-up fetch.
+//! `App::switch_tab`) performs one catch-up fetch. The one exception
+//! is `BridgeStatusChanged`: its payload is authoritative and the
+//! patch is a flag flip, so it applies even while hidden — gating it
+//! on the active tab is what left the sidebar showing a stale
+//! "Bridge not connected" after a bridge registered on its own.
 //!
 //! The `DashboardViewModel` persists across updates (like a Compose ViewModel)
 //! and is patched in-place rather than rebuilt from a cache — no `cached_data`.
@@ -23,7 +28,7 @@ use futures::StreamExt;
 use tokio::sync::broadcast;
 use tokio::sync::watch;
 use tracing::{info, warn};
-use wellbeing_core::DateRange;
+use wellbeing_core::{BridgeStatusChangedSignal, DateRange};
 
 use crate::app::Tab;
 use crate::dashboard::domain::DashboardViewModel;
@@ -39,6 +44,15 @@ enum FlowSignal {
     PolicyChanged,
     DomainBlocked,
     UsageUpdated,
+    /// Bridge registration truth from the signal payload:
+    /// patch-only, no fetch. The uid rides along because a direct
+    /// payload patch is not caller-scoped the way refetch triggers
+    /// are — on a system-bus daemon another user's bridge flip must
+    /// not patch this GUI's flag.
+    BridgeStatusChanged {
+        uid: u32,
+        connected: bool,
+    },
     /// One of the signal forwarding streams ended (transient D-Bus glitch).
     /// Triggers re-subscription on the next loop iteration.
     SignalStreamEnded,
@@ -60,6 +74,7 @@ pub struct FlowState {
 /// - `UsageUpdated` → only today's usage data (`fetch_usage`)
 /// - `AppBlocked` → only `get_blocked_apps()`, patches `data.blocked`
 /// - `DomainBlocked` → only `get_blocked_domains()`, patches `data.blocked_domains`
+/// - `BridgeStatusChanged` → payload flag only, patched even while hidden
 pub fn spawn_dashboard_flow(
     repo: DashboardRepo,
     state: std::sync::Arc<FlowState>,
@@ -67,8 +82,9 @@ pub fn spawn_dashboard_flow(
     mut refresh_rx: broadcast::Receiver<()>,
     vm_tx: watch::Sender<Option<Arc<DashboardViewModel>>>,
 ) {
-    // uid-free daemon surface: caller identity comes from SO_PEERCRED.
-    let _ = state.uid;
+    // Fetches stay on the uid-free daemon surface (caller identity
+    // comes from SO_PEERCRED); `state.uid` only filters
+    // `BridgeStatusChanged` payloads (see the variant doc).
     tokio::spawn(async move {
         let (signal_tx, mut signal_rx) = tokio::sync::mpsc::unbounded_channel::<FlowSignal>();
         let mut proxy_subscribed = false;
@@ -132,6 +148,35 @@ pub fn spawn_dashboard_flow(
                                     let _ = tx.send(FlowSignal::UsageUpdated);
                                 }
                                 warn!("dashboard flow: usage_updated signal stream ended");
+                                let _ = tx.send(FlowSignal::SignalStreamEnded);
+                            });
+                            subscribed = true;
+                        }
+                        if let Ok(mut stream) = p.receive_bridge_status_changed().await {
+                            let tx = signal_tx.clone();
+                            tokio::spawn(async move {
+                                while let Some(message) = stream.next().await {
+                                    // The generated args struct drops its
+                                    // unnamed payload parameter, so decode
+                                    // the struct body directly (the daemon
+                                    // emits one `(ub)` struct).
+                                    match message
+                                        .message()
+                                        .body()
+                                        .deserialize_unchecked::<BridgeStatusChangedSignal>()
+                                    {
+                                        Ok(signal) => {
+                                            let _ = tx.send(FlowSignal::BridgeStatusChanged {
+                                                uid: signal.uid.0,
+                                                connected: signal.connected,
+                                            });
+                                        }
+                                        Err(e) => warn!(
+                                            "dashboard flow: BridgeStatusChanged body failed to deserialize: {e}"
+                                        ),
+                                    }
+                                }
+                                warn!("dashboard flow: bridge_status_changed signal stream ended");
                                 let _ = tx.send(FlowSignal::SignalStreamEnded);
                             });
                             subscribed = true;
@@ -221,6 +266,32 @@ pub fn spawn_dashboard_flow(
                                     }
                                 } else {
                                     dirty = true;
+                                }
+                            }
+                        }
+                        Some(FlowSignal::BridgeStatusChanged { uid, connected }) => {
+                            // Deliberately NOT gated on the active tab
+                            // (unlike every fetch above): the payload is
+                            // authoritative and the patch costs no fetch,
+                            // so the sidebar flag stays current while
+                            // the Dashboard is hidden. Gated on the
+                            // payload uid matching this GUI's effective
+                            // uid instead (fetches are caller-scoped by
+                            // SO_PEERCRED; a direct patch is not). With
+                            // no data yet, mark dirty — the initial
+                            // fetch reads truth.
+                            if daemon_available {
+                                match patch_bridge_connected(
+                                    &mut current_vm,
+                                    uid,
+                                    state.uid,
+                                    connected,
+                                ) {
+                                    BridgePatch::Applied => {
+                                        let _ = vm_tx.send(Some(Arc::new(current_vm.clone())));
+                                    }
+                                    BridgePatch::NoData => dirty = true,
+                                    BridgePatch::ForeignUid => {}
                                 }
                             }
                         }
@@ -348,4 +419,126 @@ async fn do_usage_fetch(
     vm.recompute_derived();
     let _ = tx.send(Some(Arc::new(vm.clone())));
     true
+}
+
+/// Outcome of a `BridgeStatusChanged` payload patch.
+#[derive(Debug, PartialEq)]
+enum BridgePatch {
+    /// Flag flipped and derived state recomputed; emit the VM.
+    Applied,
+    /// No full fetch has landed yet; caller marks dirty and the
+    /// initial fetch reads the truth.
+    NoData,
+    /// Payload belongs to another uid (system-bus daemon); ignore.
+    ForeignUid,
+}
+
+/// Bridge-only patch from a `BridgeStatusChanged` payload: flip the
+/// flag and recompute derived state (which mirrors it onto the
+/// ViewModel). The payload is authoritative for `own_uid`, so no
+/// `get_bridge_status` refetch: cheaper, and it cannot resurrect a
+/// superseded flag.
+fn patch_bridge_connected(
+    vm: &mut DashboardViewModel,
+    signal_uid: u32,
+    own_uid: u32,
+    connected: bool,
+) -> BridgePatch {
+    if signal_uid != own_uid {
+        return BridgePatch::ForeignUid;
+    }
+    let Some(ref mut data) = vm.data else {
+        return BridgePatch::NoData;
+    };
+    data.bridge_connected = connected;
+    vm.recompute_derived();
+    BridgePatch::Applied
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BridgePatch, patch_bridge_connected};
+    use crate::dashboard::data::repo::DashboardData;
+    use crate::dashboard::domain::DashboardViewModel;
+
+    const OWN_UID: u32 = 1000;
+
+    fn vm_with_data(bridge_connected: bool) -> DashboardViewModel {
+        DashboardViewModel {
+            data: Some(DashboardData {
+                blocked: Vec::new(),
+                blocked_domains: Vec::new(),
+                bridge_connected,
+                day_events: Vec::new(),
+                day_seed: None,
+                category_summary: Vec::new(),
+                categories: Vec::new(),
+                app_categories: Vec::new(),
+                app_summary: Vec::new(),
+                title_summary: Vec::new(),
+            }),
+            ..Default::default()
+        }
+    }
+
+    // Given loaded data with bridge_connected=false (the stale-flag
+    // state after a GUI start that predates bridge registration)
+    // When a BridgeStatusChanged{connected:true} patch applies —
+    // the handler applies it regardless of the active tab
+    // Then the raw flag and the derived ViewModel flag both flip.
+    #[test]
+    fn bridge_patch_flips_flag_on_loaded_data() {
+        let mut vm = vm_with_data(false);
+        assert_eq!(
+            patch_bridge_connected(&mut vm, OWN_UID, OWN_UID, true),
+            BridgePatch::Applied
+        );
+        assert!(vm.data.expect("data present").bridge_connected);
+        assert!(vm.bridge_connected, "derived flag mirrors raw flag");
+    }
+
+    // Given loaded data with bridge_connected=true
+    // When a BridgeStatusChanged{connected:false} patch applies
+    // Then both flags clear.
+    #[test]
+    fn bridge_patch_clears_flag_on_loaded_data() {
+        let mut vm = vm_with_data(true);
+        assert_eq!(
+            patch_bridge_connected(&mut vm, OWN_UID, OWN_UID, false),
+            BridgePatch::Applied
+        );
+        assert!(!vm.data.expect("data present").bridge_connected);
+        assert!(!vm.bridge_connected);
+    }
+
+    // Given no data loaded yet
+    // When a BridgeStatusChanged patch arrives
+    // Then nothing is applied (caller marks dirty; the initial
+    // fetch reads the truth) and the ViewModel stays untouched.
+    #[test]
+    fn bridge_patch_without_data_applies_nothing() {
+        let mut vm = DashboardViewModel::default();
+        assert_eq!(
+            patch_bridge_connected(&mut vm, OWN_UID, OWN_UID, true),
+            BridgePatch::NoData
+        );
+        assert!(vm.data.is_none());
+        assert!(!vm.bridge_connected);
+    }
+
+    // Given loaded data with bridge_connected=true
+    // When a BridgeStatusChanged payload for a DIFFERENT uid arrives
+    // (system-bus daemon, another user's bridge disconnect)
+    // Then the patch is foreign: flags untouched, no emit/dirty.
+    #[test]
+    fn bridge_patch_ignores_foreign_uid() {
+        let mut vm = vm_with_data(true);
+        vm.bridge_connected = true;
+        assert_eq!(
+            patch_bridge_connected(&mut vm, OWN_UID + 1, OWN_UID, false),
+            BridgePatch::ForeignUid
+        );
+        assert!(vm.data.expect("data present").bridge_connected);
+        assert!(vm.bridge_connected);
+    }
 }

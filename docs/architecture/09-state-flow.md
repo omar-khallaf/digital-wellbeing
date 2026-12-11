@@ -13,7 +13,7 @@ through the daemon's D-Bus API.
 | Policies & categories           | Daemon -> SQLite                                                                                   | D-Bus method ListPolicies(), other CRUD methods |
 | Daily usage (materialized view) | Daemon -> SQLite                                                                                   | D-Bus method GetUsageRange()                    |
 | Block state (per-app overlays)  | Plugin (overlay state); daemon emits signal at decision time; restores via CurrentFocus on restart | D-Bus signal BlockedAppsChanged                 |
-| Cache control                   | Daemon -> DB->signal                                                                               | D-Bus signals DailyUsageChanged, PolicyMutated  |
+| Cache control                   | Daemon -> DB->signal                                                                               | D-Bus signals DailyUsageChanged, PolicyMutated, BridgeStatusChanged  |
 
 ## GUI Cache Architecture
 
@@ -23,7 +23,7 @@ signals — there are no TTLs or background refreshes.
 
 On startup, the GUI calls GetUsageRange for the last 7 days to fill the range
 cache, calls ListPolicies to fill the policies cache, and subscribes to daemon
-signals: BlockedAppsChanged, DailyUsageChanged, PolicyMutated.
+signals: BlockedAppsChanged, DailyUsageChanged, PolicyMutated, BridgeStatusChanged.
 
 When the user changes the time range, the GUI updates its selected range, calls
 GetUsageRange with the new start and end, stores the result in the range cache,
@@ -59,6 +59,7 @@ Thread 2: tokio runtime
   - BlockedAppsChanged -> notify gpui thread
   - DailyUsageChanged -> invalidate range cache -> re-query
   - PolicyMutated -> invalidate policy cache -> re-query
+  - BridgeStatusChanged -> patch bridge flag (even while Dashboard hidden)
 - Method calls from gpui thread:
   - CreatePolicy(input) -> daemon
   - UpdatePolicy(id, input) -> daemon
@@ -87,13 +88,14 @@ mode.
 
 ## Signal-Driven Invalidation
 
-Three daemon-to-GUI signals carry cache-invalidation metadata:
+Four of the daemon-to-GUI signals carry cache-invalidation metadata:
 
 | Signal             | Payload                         | Trigger                            |
 | ------------------ | ------------------------------- | ---------------------------------- |
 | BlockedAppsChanged | uid, app_class, blocked, reason | Block added/removed                |
 | DailyUsageChanged  | uid                             | Event written -> aggregate updated |
 | PolicyMutated      | uid                             | Policy created/updated/deleted     |
+| BridgeStatusChanged | uid, connected                 | Bridge registered/unregistered (post-change `GetBridgeStatus` truth; GUI patches its sidebar flag even while Dashboard hidden) |
 
 Signals carry minimal metadata — just enough for the GUI to know which cache
 entry to invalidate. On DailyUsageChanged the GUI clears the entire range_cache
@@ -156,7 +158,7 @@ resolution: system present, session present, activate system, activate session.
 If the daemon is found, it connects; if all steps fail, it shows a warning
 banner and enters degraded mode. Next it determines its mode from getuid: root
 gets AdminMode, non-root gets UserMode. Then it subscribes to daemon signals:
-BlockedAppsChanged, DailyUsageChanged, PolicyMutated. It performs an initial
+BlockedAppsChanged, DailyUsageChanged, PolicyMutated, BridgeStatusChanged. It performs an initial
 data fetch: ListPolicies for my_uid and GetUsageRange for the last 7 days and
 my_uid. Finally it renders the dashboard.
 

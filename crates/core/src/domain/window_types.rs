@@ -104,6 +104,18 @@ pub struct UsageUpdatedSignal {
     pub uid: Uid,
 }
 
+/// Payload for the `BridgeStatusChanged` D-Bus signal.
+///
+/// The D-Bus wire signature is `(ub)` — the affected user id and
+/// whether a bridge is registered for it after the change.
+/// Additive wire change: older GUIs ignore the unknown signal, and
+/// a newer GUI against an older daemon simply never receives it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type, Value)]
+pub struct BridgeStatusChangedSignal {
+    pub uid: Uid,
+    pub connected: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,5 +228,38 @@ mod tests {
         let val: Value<'_> = sig.clone().into();
         let decoded: UsageUpdatedSignal = val.try_into().expect("UsageUpdatedSignal from Value");
         assert_eq!(decoded.uid, sig.uid);
+    }
+
+    #[test]
+    fn bridge_status_changed_signal_wire_signature() {
+        let sig = BridgeStatusChangedSignal {
+            uid: Uid(1000),
+            connected: true,
+        };
+        assert_eq!(sig.signature().to_string(), "(ub)");
+    }
+
+    #[test]
+    fn bridge_status_changed_signal_value_roundtrip() {
+        // Given both connection states.
+        for connected in [true, false] {
+            let sig = BridgeStatusChangedSignal {
+                uid: Uid(1000),
+                connected,
+            };
+            // When serialized over the D-Bus wire types.
+            let val: Value<'_> = sig.clone().into();
+            let decoded: BridgeStatusChangedSignal = val
+                .try_into()
+                .expect("BridgeStatusChangedSignal from Value");
+            let ctxt = zvariant::serialized::Context::new_dbus(LE, 0);
+            let bytes = to_bytes(ctxt, &sig).expect("serialize BridgeStatusChangedSignal");
+            let (back, _): (BridgeStatusChangedSignal, _) =
+                bytes.deserialize().expect("deserialize");
+            // Then every field round-trips.
+            assert_eq!(decoded.uid, sig.uid);
+            assert_eq!(decoded.connected, sig.connected);
+            assert_eq!(back, sig);
+        }
     }
 }

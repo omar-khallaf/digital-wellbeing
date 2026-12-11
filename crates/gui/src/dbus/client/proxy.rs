@@ -150,4 +150,9 @@ pub trait Daemon {
 
     #[zbus(signal)]
     fn usage_updated(&self) -> zbus::Result<UsageUpdatedSignal>;
+
+    /// Additive signal: daemons predating it never emit it, so a
+    /// GUI against an older daemon simply never receives it.
+    #[zbus(signal)]
+    fn bridge_status_changed(&self) -> zbus::Result<BridgeStatusChangedSignal>;
 }

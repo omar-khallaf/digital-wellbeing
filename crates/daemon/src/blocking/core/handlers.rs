@@ -766,7 +766,7 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
         )
         .await;
-        let (_daemon_conn, _events) =
+        let (_daemon_conn, _events, _signals) =
             serve_daemon_interface(bus.address(), &actor, &pool, blocked_domains).await;
         register_fake_bridge(&server).await;
         assert!(bridge_registry.read().await.contains_uid(&uid));
@@ -829,7 +829,7 @@ mod tests {
             bridge_fail.clone(),
         )
         .await;
-        let (_daemon_conn, _events) =
+        let (_daemon_conn, _events, _signals) =
             serve_daemon_interface(bus.address(), &actor, &pool, blocked_domains).await;
         register_fake_bridge(&bridge_server).await;
         let live_uid = live_test_uid();
@@ -1468,9 +1468,10 @@ mod tests {
             );
             return;
         }
-        let (_tmp, pool, mut actor, _rx, _blocked) =
+        let (_tmp, pool, mut actor, mut rx, _blocked) =
             setup_with_bridge_registry(bridge_registry.clone()).await;
         actor.handle_event(focus("example.com")).await;
+        drain_signals(&mut rx);
         actor.clock.advance(Duration::minutes(6));
 
         // When the tick applies an Unreachable probe outcome for the
@@ -1495,6 +1496,19 @@ mod tests {
         assert!(!bridge_registry.read().await.contains_uid(&Uid(1000)));
         assert!(actor.current_domains.is_empty());
         assert_eq!(closed_domain_millis(&pool, "example.com").await, 360_000);
+        // And the unregister publishes the post-change bridge truth
+        // for GUI consumers (BridgeStatusChanged{connected: false}).
+        let signals = drain_signals(&mut rx);
+        assert!(
+            signals.iter().any(|s| matches!(
+                s,
+                DaemonSignal::BridgeStatusChanged {
+                    uid: Uid(1000),
+                    connected: false
+                }
+            )),
+            "tick unregister must emit BridgeStatusChanged{{false}}: {signals:?}"
+        );
 
         // And no further accrual happens after the tick.
         actor.clock.advance(Duration::minutes(5));
@@ -1762,10 +1776,15 @@ mod tests {
         actor: &TestActor,
         pool: &DbPool,
         blocked_domains: crate::dbus::domain::BlockedDomainsMap,
-    ) -> (zbus::Connection, tokio::sync::mpsc::Receiver<PlatformEvent>) {
+    ) -> (
+        zbus::Connection,
+        tokio::sync::mpsc::Receiver<PlatformEvent>,
+        tokio::sync::mpsc::Receiver<DaemonSignal>,
+    ) {
         use crate::platform::Platform;
         let conn = connect_at(address).await;
         let (event_tx, event_rx) = tokio::sync::mpsc::channel(256);
+        let (signal_tx, signal_rx) = tokio::sync::mpsc::channel(256);
         let interface = crate::dbus::DaemonInterface::new(crate::dbus::DaemonInterfaceConfig {
             policy_repo: crate::policy::data::PolicyRepo::new(pool.clone()),
             categorization_repo: crate::categorization::data::CategorizationRepo::new(pool.clone()),
@@ -1777,6 +1796,7 @@ mod tests {
             blocked_domains,
             tokio_handle: tokio::runtime::Handle::current(),
             policy_tx: actor.policy_mutation_handle(),
+            signal_tx,
         });
         conn.object_server()
             .at(DAEMON_OBJECT_PATH, interface)
@@ -1785,7 +1805,7 @@ mod tests {
         conn.request_name(DAEMON_BUS_NAME)
             .await
             .expect("own controller name");
-        (conn, event_rx)
+        (conn, event_rx, signal_rx)
     }
 
     async fn register_fake_bridge(server: &zbus::Connection) {
@@ -1849,7 +1869,7 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
         )
         .await;
-        let (_daemon_conn, _events) =
+        let (_daemon_conn, _events, _signals) =
             serve_daemon_interface(bus.address(), &actor, &_pool, blocked_domains).await;
         register_fake_bridge(&server).await;
         let uid = live_test_uid();
@@ -1896,7 +1916,7 @@ mod tests {
             )
             .await,
         );
-        let (_daemon_conn, mut events) =
+        let (_daemon_conn, mut events, _signals) =
             serve_daemon_interface(bus.address(), &actor, &pool, blocked_domains).await;
         register_fake_bridge(server.as_ref().expect("fake bridge connection")).await;
         let uid = live_test_uid();
@@ -1976,7 +1996,7 @@ mod tests {
             .request_name(BRIDGE_INTERFACE)
             .await
             .expect("own bridge name");
-        let (_daemon_conn, mut events) =
+        let (_daemon_conn, mut events, _signals) =
             serve_daemon_interface(bus.address(), &actor, &pool, blocked_domains).await;
         register_fake_bridge(&server).await;
         let uid = live_test_uid();
@@ -2033,5 +2053,178 @@ mod tests {
             closed_domain_millis_for(&pool, uid, "example.com").await,
             360_000
         );
+    }
+
+    /// Given a fake bridge registering through the real
+    /// `RegisterBridge`, when it registers and then disconnects,
+    /// then the daemon-signal channel carries
+    /// `BridgeStatusChanged{connected: true}` followed by
+    /// `BridgeStatusChanged{connected: false}` for its uid.
+    #[tokio::test]
+    async fn bridge_register_and_disconnect_emit_bridge_status_changed() {
+        use crate::blocking::test_support::{setup_with_bridge_registry, spawn_private_bus};
+        let Some(bus) = spawn_private_bus() else {
+            eprintln!(
+                "skipping bridge_register_and_disconnect_emit_bridge_status_changed: dbus-daemon not available"
+            );
+            return;
+        };
+        let bridge_registry = Arc::new(RwLock::new(crate::dbus::BridgeRegistry::new()));
+        let (_tmp, pool, actor, _rx, blocked_domains) =
+            setup_with_bridge_registry(bridge_registry.clone()).await;
+        let mut server = Some(
+            serve_fake_bridge(
+                bus.address(),
+                "example.com",
+                Arc::new(std::sync::Mutex::new(Vec::new())),
+                Arc::new(AtomicBool::new(false)),
+            )
+            .await,
+        );
+        let (_daemon_conn, _events, mut signals) =
+            serve_daemon_interface(bus.address(), &actor, &pool, blocked_domains).await;
+        let uid = live_test_uid();
+
+        async fn next_bridge_status(
+            rx: &mut tokio::sync::mpsc::Receiver<DaemonSignal>,
+            uid: Uid,
+            connected: bool,
+        ) -> bool {
+            for _ in 0..50 {
+                match tokio::time::timeout(std::time::Duration::from_millis(200), rx.recv()).await {
+                    Ok(Some(signal)) => {
+                        if matches!(
+                            signal,
+                            DaemonSignal::BridgeStatusChanged {
+                                uid: u,
+                                connected: c
+                            } if u == uid && c == connected
+                        ) {
+                            return true;
+                        }
+                    }
+                    Ok(None) => return false,
+                    Err(_) => continue,
+                }
+            }
+            false
+        }
+
+        // When the fake bridge registers, Then connected=true is
+        // published on the daemon-signal channel.
+        register_fake_bridge(server.as_ref().expect("fake bridge connection")).await;
+        assert!(
+            next_bridge_status(&mut signals, uid, true).await,
+            "RegisterBridge must emit BridgeStatusChanged{{connected: true}}"
+        );
+
+        // When the fake bridge disconnects, Then the forwarder
+        // cleanup unregisters it and connected=false is published.
+        server
+            .take()
+            .expect("fake bridge connection")
+            .close()
+            .await
+            .expect("close fake bridge connection");
+        assert!(
+            next_bridge_status(&mut signals, uid, false).await,
+            "bridge disconnect must emit BridgeStatusChanged{{connected: false}}"
+        );
+        assert!(!bridge_registry.read().await.contains_uid(&uid));
+    }
+
+    /// Given bridge A registered and counted `true`, when bridge B
+    /// registers for the same uid (replacing A — which cancels A's
+    /// forwarding and runs A's cleanup), then A's cleanup re-reads
+    /// the registry and emits `true` again (B is live), never a
+    /// lying `false`; disconnecting A afterwards changes nothing.
+    #[tokio::test]
+    async fn stale_bridge_cleanup_emits_true_while_replacement_lives() {
+        use crate::blocking::test_support::{setup_with_bridge_registry, spawn_private_bus};
+        let Some(bus) = spawn_private_bus() else {
+            eprintln!(
+                "skipping stale_bridge_cleanup_emits_true_while_replacement_lives: dbus-daemon not available"
+            );
+            return;
+        };
+        let bridge_registry = Arc::new(RwLock::new(crate::dbus::BridgeRegistry::new()));
+        let (_tmp, pool, actor, _rx, blocked_domains) =
+            setup_with_bridge_registry(bridge_registry.clone()).await;
+        let mut server_a = Some(
+            serve_fake_bridge(
+                bus.address(),
+                "example.com",
+                Arc::new(std::sync::Mutex::new(Vec::new())),
+                Arc::new(AtomicBool::new(false)),
+            )
+            .await,
+        );
+        let (_daemon_conn, _events, mut signals) =
+            serve_daemon_interface(bus.address(), &actor, &pool, blocked_domains).await;
+        let uid = live_test_uid();
+
+        // Count BridgeStatusChanged emissions for `uid` until `want`
+        // trues arrived or the bounded wait expires; record any false.
+        async fn count_bridge_status(
+            rx: &mut tokio::sync::mpsc::Receiver<DaemonSignal>,
+            uid: Uid,
+            want_true: usize,
+        ) -> (usize, bool) {
+            let (mut trues, mut saw_false) = (0, false);
+            let mut idle_rounds = 0u32;
+            for _ in 0..50 {
+                if trues >= want_true || idle_rounds >= 10 {
+                    break;
+                }
+                match tokio::time::timeout(std::time::Duration::from_millis(200), rx.recv()).await {
+                    Ok(Some(DaemonSignal::BridgeStatusChanged { uid: u, connected }))
+                        if u == uid =>
+                    {
+                        idle_rounds = 0;
+                        if connected {
+                            trues += 1;
+                        } else {
+                            saw_false = true;
+                        }
+                    }
+                    Ok(Some(_)) => {}
+                    Ok(None) => break,
+                    Err(_) => {
+                        idle_rounds += 1;
+                        continue;
+                    }
+                }
+            }
+            (trues, saw_false)
+        }
+
+        // Register A: one `true`.
+        register_fake_bridge(server_a.as_ref().expect("bridge A connection")).await;
+        let (trues, saw_false) = count_bridge_status(&mut signals, uid, 1).await;
+        assert_eq!((trues, saw_false), (1, false));
+
+        // Register B (plain connection, same uid): B's own `true`
+        // plus A's cancellation cleanup re-reading `true` = 2 more.
+        let conn_b = connect_at(bus.address()).await;
+        register_fake_bridge(&conn_b).await;
+        let (trues, saw_false) = count_bridge_status(&mut signals, uid, 2).await;
+        assert_eq!(
+            (trues, saw_false),
+            (2, false),
+            "stale A cleanup must emit true (replacement B live), never false"
+        );
+        assert!(bridge_registry.read().await.contains_uid(&uid));
+
+        // Disconnecting the stale A afterwards changes nothing: B is
+        // still the registered bridge and no `false` is emitted.
+        server_a
+            .take()
+            .expect("bridge A connection")
+            .close()
+            .await
+            .expect("close bridge A connection");
+        let (_, saw_false) = count_bridge_status(&mut signals, uid, usize::MAX).await;
+        assert!(!saw_false, "stale bridge disconnect must not emit false");
+        assert!(bridge_registry.read().await.contains_uid(&uid));
     }
 }

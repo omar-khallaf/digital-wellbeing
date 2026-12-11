@@ -15,6 +15,7 @@ use crate::platform::PlatformEvent;
 use crate::platform::linux::{BridgeProxy, DomainEventStream, PluginRegistry, parse_domain_event};
 use crate::policy::data::PolicyRepo;
 use crate::reports::data::ReportsRepo;
+use crate::signal::DaemonSignal;
 
 use super::domain::{BlockedAppsMap, BlockedDomainsMap};
 
@@ -33,6 +34,7 @@ use super::domain::{BlockedAppsMap, BlockedDomainsMap};
 ///     blocked_domains,
 ///     tokio_handle: tokio::runtime::Handle::current(),
 ///     policy_tx,
+///     signal_tx,
 /// })
 /// ```
 pub struct DaemonInterfaceConfig {
@@ -46,6 +48,10 @@ pub struct DaemonInterfaceConfig {
     pub blocked_domains: BlockedDomainsMap,
     pub tokio_handle: tokio::runtime::Handle,
     pub policy_tx: mpsc::Sender<InternalEvent>,
+    /// Forwarded to the D-Bus signal emit task (same bounded channel
+    /// the enforcer emits on); bridge registration changes are
+    /// published here as [`DaemonSignal::BridgeStatusChanged`].
+    pub signal_tx: mpsc::Sender<DaemonSignal>,
 }
 
 /// `NameOwnerChanged` source for bridge-disconnect detection (mirror of
@@ -381,6 +387,7 @@ pub struct DaemonInterface {
     pub(crate) blocked_apps: BlockedAppsMap,
     pub(crate) blocked_domains: BlockedDomainsMap,
     pub(crate) policy_tx: mpsc::Sender<InternalEvent>,
+    pub(crate) signal_tx: mpsc::Sender<DaemonSignal>,
     pub(crate) tokio_handle: tokio::runtime::Handle,
     /// Sender→uid resolutions for this serving connection (see
     /// `core::AuthCache`); fresh per interface instance, so the
@@ -401,6 +408,7 @@ impl DaemonInterface {
             blocked_domains,
             tokio_handle,
             policy_tx,
+            signal_tx,
         } = config;
         Self {
             policy_repo,
@@ -412,6 +420,7 @@ impl DaemonInterface {
             blocked_apps,
             blocked_domains,
             policy_tx,
+            signal_tx,
             tokio_handle,
             auth_cache: std::sync::Arc::new(super::core::AuthCache::default()),
         }

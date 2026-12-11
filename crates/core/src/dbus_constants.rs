@@ -41,6 +41,13 @@ pub const DOMAIN_BLOCKED_SIGNAL: &str = "DomainBlocked";
 /// Emitted every minute tick for each tracked user with fresh usage totals.
 pub const USAGE_UPDATED_SIGNAL: &str = "UsageUpdated";
 
+/// Emitted when a browser bridge registers or unregisters for a user;
+/// the payload is the post-change [`GET_BRIDGE_STATUS_METHOD`] truth
+/// for that uid. Additive wire change: older GUIs ignore the unknown
+/// signal, and a newer GUI against an older daemon simply never
+/// receives it (its fetches keep the flag current).
+pub const BRIDGE_STATUS_CHANGED_SIGNAL: &str = "BridgeStatusChanged";
+
 // ── Method names on the Controller interface ─────────────────────────────────
 
 /// Returns all blocked apps across users.
@@ -275,6 +282,7 @@ mod tests {
         assert_eq!(POLICY_CHANGED_SIGNAL, "PolicyChanged");
         assert_eq!(DOMAIN_BLOCKED_SIGNAL, "DomainBlocked");
         assert_eq!(USAGE_UPDATED_SIGNAL, "UsageUpdated");
+        assert_eq!(BRIDGE_STATUS_CHANGED_SIGNAL, "BridgeStatusChanged");
     }
 
     #[test]

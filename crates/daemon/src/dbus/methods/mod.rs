@@ -22,6 +22,7 @@ use crate::platform::linux::{BridgeProxy, PluginManagerProxy};
 use super::controller::DaemonInterface;
 use super::core::require_root;
 use super::signals;
+use crate::signal::DaemonSignal;
 
 #[interface(name = "org.wellbeing.v1.Controller")]
 impl DaemonInterface {
@@ -207,10 +208,17 @@ impl DaemonInterface {
             .map_err(|_| fdo::Error::Failed("bridge proxy build failed".into()))?;
 
         let instance_clone = instance.clone();
-        {
+        let connected = {
             let mut reg = self.bridge_registry.write().await;
             reg.register(instance, uid, proxy);
-        }
+            // Post-call registry truth, not an assumed `true`.
+            reg.contains_uid(&uid)
+        };
+        crate::signal::send_transition(
+            &self.signal_tx,
+            DaemonSignal::BridgeStatusChanged { uid, connected },
+        )
+        .await;
         // A (re-)registration replaces any previous bridge instance
         // for this uid: its tracked domain may predate a tab change
         // that happened while the old instance was down, so the
@@ -242,12 +250,22 @@ impl DaemonInterface {
             let handle = self.tokio_handle.clone();
             let registry = self.bridge_registry.clone();
             let cleanup_instance = instance_clone.clone();
+            let signal_tx = self.signal_tx.clone();
             plugin_handlers::spawn_event_forwarder_with_cleanup(
                 handle,
                 ev_rx,
                 ev_tx,
                 move || async move {
                     registry.write().await.unregister(&cleanup_instance);
+                    // Re-read after the mutation: cleanup of a stale
+                    // instance must not report `false` while a
+                    // replacement bridge for the uid is live.
+                    let connected = registry.read().await.contains_uid(&uid);
+                    crate::signal::send_transition(
+                        &signal_tx,
+                        DaemonSignal::BridgeStatusChanged { uid, connected },
+                    )
+                    .await;
                 },
             );
         }
