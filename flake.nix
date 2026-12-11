@@ -184,22 +184,11 @@
             cargo = rustToolchain;
             rustc = rustToolchain;
           };
-          # Bridge-only lean toolchain: without the rust-src component,
-          # std panic locations stay relative instead of embedding the
-          # toolchain store path in the binary. That reference would
-          # otherwise poison the requisites closure and trip the Firefox
-          # wrapper's disallowedRequisites check when the bridge package
-          # is registered as a native-messaging host for Firefox.
-          bridgeRustToolchain = mkRustToolchain [ ];
-          bridgeRustPlatform = pkgs.makeRustPlatform {
-            cargo = bridgeRustToolchain;
-            rustc = bridgeRustToolchain;
-          };
           # Static-musl bridge: nixpkgs' own rustPlatform for the musl
           # cross pkgs (its rustc is a static musl binary that runs on
           # the builder), plus RUSTFLAGS crt-static on the package for
           # self-contained linking. The resulting binary needs no
-          # libc/loader at runtime, so it direct-execs where the dynamic
+          # libc/loader at runtime, so it direct-execs where a dynamic
           # store binary cannot (e.g. inside a Flatpak sandbox).
           muslCrossPkgs =
             if system == "aarch64-linux" then
@@ -216,7 +205,7 @@
               "gpui-kit-assets-0.13.0" = "sha256-0+4KWSWCe9SuCqA5t5MpJIgxDCZXMUxzN3HrtXTu30A=";
             };
           };
-          # Shared by the dynamic and static-musl bridge packages. The
+          # Bridge postInstall. The
           # lib/mozilla manifest is the shape nixpkgs' Firefox wrapper
           # consumes: programs.firefox.nativeMessagingHosts packages must
           # ship lib/mozilla/native-messaging-hosts/*.json, which the
@@ -257,7 +246,7 @@
             };
           };
 
-          wellbeing-bridge = bridgeRustPlatform.buildRustPackage {
+          wellbeing-bridge = staticMuslRustPlatform.buildRustPackage {
             pname = "wellbeing-bridge";
             version = "0.1.0";
             src = ./.;
@@ -271,28 +260,9 @@
             # with no -sys crates, unlike the daemon's systemd/wayland
             # buildInputs. The install helper takes the absolute store
             # binary path explicitly via its required --bridge flag.
-            doCheck = false;
-            dontStrip = false;
-            postInstall = bridgePostInstall;
-            meta = with pkgs.lib; {
-              description = "Digital Wellbeing native-messaging bridge";
-              license = licenses.mit;
-              platforms = platforms.linux;
-            };
-          };
-
-          wellbeing-bridge-static = staticMuslRustPlatform.buildRustPackage {
-            pname = "wellbeing-bridge-static";
-            version = "0.1.0";
-            src = ./.;
-            inherit cargoLock;
-            cargoBuildFlags = [
-              "-p"
-              "wellbeing-bridge"
-            ];
-            # Same pure-Rust dep tree as wellbeing-bridge. RUSTFLAGS env
-            # wins over the cargo setup hook's target rustflags, giving
-            # self-contained (crt-static) linking for the musl target.
+            # RUSTFLAGS env wins over the cargo setup hook's target
+            # rustflags, giving self-contained (crt-static) linking for
+            # the musl target.
             RUSTFLAGS = "-C target-feature=+crt-static";
             doCheck = false;
             dontStrip = false;
@@ -525,14 +495,14 @@
                     Must ship bin/wellbeing-bridge,
                     share/wellbeing/extension/chromium, and
                     lib/mozilla/native-messaging-hosts/com.wellbeing.bridge.json.
-                    The default wellbeing-bridge binary is dynamically
-                    linked to the Nix store libc/loader and cannot be
-                    direct-exec'd inside a Flatpak sandbox (e.g. Flatpak
-                    Brave); the flake's wellbeing-bridge-static (static
-                    musl) package qualifies as bridge.package and
-                    direct-execs there, though Flatpak browsers still
-                    need a per-user Flatpak manifest instead of the
-                    system-wide manifests above.
+                    The default wellbeing-bridge is a static musl
+                    binary: this pure-Rust bridge has no NSS, DNS, or
+                    dlopen dependencies, so it needs no libc/loader at
+                    runtime and can be direct-exec'd anywhere, including
+                    inside a Flatpak sandbox (e.g. Flatpak Brave),
+                    though Flatpak browsers still need a per-user
+                    Flatpak manifest instead of the system-wide
+                    manifests above.
                   '';
                 };
               };
