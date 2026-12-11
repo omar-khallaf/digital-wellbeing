@@ -1133,7 +1133,11 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
     }
 
     /// Apply one uid's tick outcome sequentially (`&mut self`),
-    /// mirroring `evaluate_single_uid` for the app pass.
+    /// mirroring `evaluate_single_uid` for the app pass. Every
+    /// non-discarded outcome flushed, seeded, or evaluated domain
+    /// usage for the uid, so success emits `UsageUpdated` (mirroring
+    /// the app tick); a discarded stale-generation outcome emits
+    /// nothing — the live instance's tick will emit.
     async fn apply_domain_tick_outcome(
         &mut self,
         uid: Uid,
@@ -1144,6 +1148,7 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
         let action = self
             .tick_action_for_outcome(uid, &snapshot, outcome, now.timestamp_millis())
             .await;
+        let emits_usage_updated = !matches!(action, TickAction::DiscardStaleGeneration);
         match action {
             TickAction::EvaluateTracked => self.flush_restart_evaluate(uid, now, false).await,
             TickAction::ConfirmTracked => self.flush_restart_evaluate(uid, now, true).await,
@@ -1160,7 +1165,11 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
                 Ok(())
             }
             TickAction::DiscardStaleGeneration => Ok(()),
+        }?;
+        if emits_usage_updated {
+            self.emit_signal(DaemonSignal::UsageUpdated { uid });
         }
+        Ok(())
     }
 
     /// Uids the domain tick must visit: registered bridges union
@@ -1231,7 +1240,12 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
     /// tracked domains (G2 behavior, confirmed timestamps untouched),
     /// probe stale/untracked uids in parallel, apply outcomes
     /// sequentially, then evaluate fresh tracked domains. Catches
-    /// TimeLimit expiry and silently changed/dead bridges.
+    /// TimeLimit expiry and silently changed/dead bridges. Probed
+    /// outcomes emit `UsageUpdated` in `apply_domain_tick_outcome`;
+    /// fresh tracked entries emit here after evaluation. A uid the
+    /// preceding app tick in the same Flush already emitted for may
+    /// emit a second time — accepted (no dedupe across the two
+    /// passes): the GUI generation guard discards the stale fetch.
     async fn evaluate_domains_and_enforce(
         &mut self,
         now: chrono::DateTime<chrono::Utc>,
@@ -1249,6 +1263,7 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
         }
         for (uid, domain) in &fresh_targets {
             self.apply_domain_evaluation(*uid, domain, now).await?;
+            self.emit_signal(DaemonSignal::UsageUpdated { uid: *uid });
         }
         Ok(())
     }

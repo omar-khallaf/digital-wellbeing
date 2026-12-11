@@ -584,6 +584,53 @@ mod tests {
         );
     }
 
+    /// Given tracked domain focus and no registered plugin or bridge,
+    /// when the clock advances a minute and the Flush tick fires, then
+    /// elapsed is flushed to the DB and UsageUpdated is emitted for
+    /// the uid (domain-only browsing must refresh the GUI; the app
+    /// tick iterates plugin-registered uids only).
+    #[tokio::test]
+    async fn domain_only_tick_emits_usage_updated_and_flushes_elapsed() {
+        let (_tmp, pool, mut actor, mut rx, _blocked) =
+            crate::blocking::test_support::setup().await;
+        actor.handle_event(focus("example.com")).await;
+        drain_signals(&mut rx);
+
+        actor.clock.advance(Duration::seconds(60));
+        actor
+            .handle_internal_event(InternalEvent::Flush(None), "test tick")
+            .await;
+
+        let signals = drain_signals(&mut rx);
+        assert!(
+            signals
+                .iter()
+                .any(|s| matches!(s, DaemonSignal::UsageUpdated { uid: Uid(1000) })),
+            "domain-only tick must emit UsageUpdated: {signals:?}"
+        );
+        assert_eq!(closed_domain_millis(&pool, "example.com").await, 60_000);
+    }
+
+    /// Given no tracked domain and no registered bridge, when the
+    /// Flush tick fires, then no UsageUpdated is emitted.
+    #[tokio::test]
+    async fn tick_without_tracked_domain_or_bridge_emits_no_usage_updated() {
+        let (_tmp, _pool, mut actor, mut rx, _blocked) =
+            crate::blocking::test_support::setup().await;
+
+        actor
+            .handle_internal_event(InternalEvent::Flush(None), "test tick")
+            .await;
+
+        let signals = drain_signals(&mut rx);
+        assert!(
+            !signals
+                .iter()
+                .any(|s| matches!(s, DaemonSignal::UsageUpdated { .. })),
+            "tick with nothing tracked must not emit UsageUpdated: {signals:?}"
+        );
+    }
+
     /// Given a Focus cleared by Unfocus, when the minute tick fires,
     /// then tracked focus is gone and the (/pluginless) fallback emits
     /// no UsageUpdated.
@@ -871,9 +918,10 @@ mod tests {
     async fn tick_probes_stale_domain_beyond_max_age() {
         use crate::blocking::test_support::setup;
         // Given a tracked domain confirmed more than 5 minutes ago.
-        let (_tmp, pool, mut actor, _rx, _blocked) = setup().await;
+        let (_tmp, pool, mut actor, mut rx, _blocked) = setup().await;
         let uid = Uid(1000);
         actor.handle_event(focus("example.com")).await;
+        drain_signals(&mut rx);
         actor.clock.advance(Duration::minutes(6));
 
         // When the probe answers with the same domain, Then elapsed
@@ -895,6 +943,12 @@ mod tests {
             .await
             .expect("confirm stale tracked domain");
         assert_eq!(closed_domain_millis(&pool, "example.com").await, 360_000);
+        assert!(
+            drain_signals(&mut rx)
+                .iter()
+                .any(|s| matches!(s, DaemonSignal::UsageUpdated { uid: Uid(1000) })),
+            "ConfirmTracked outcome must emit UsageUpdated"
+        );
         let tracked = actor.current_domains.get(&uid).expect("still tracked");
         assert_eq!(tracked.start_millis, now.timestamp_millis());
         assert_eq!(tracked.confirmed_millis, now.timestamp_millis());
@@ -910,10 +964,50 @@ mod tests {
             .await
             .expect("seed probed domain");
         assert_eq!(closed_domain_millis(&pool, "example.com").await, 720_000);
+        assert!(
+            drain_signals(&mut rx)
+                .iter()
+                .any(|s| matches!(s, DaemonSignal::UsageUpdated { uid: Uid(1000) })),
+            "SeedDomain outcome must emit UsageUpdated"
+        );
         let tracked = actor.current_domains.get(&uid).expect("new domain tracked");
         assert_eq!(tracked.domain.as_str(), "other.com");
         assert_eq!(tracked.start_millis, now.timestamp_millis());
         assert_eq!(tracked.confirmed_millis, now.timestamp_millis());
+    }
+
+    /// Given a stale tracked domain, when the tick outcome was probed
+    /// from a superseded bridge generation, then the outcome is
+    /// discarded: no UsageUpdated and no flush (the live instance's
+    /// tick will emit/flush).
+    #[tokio::test]
+    async fn tick_discard_stale_generation_emits_no_usage_updated() {
+        use crate::blocking::test_support::setup;
+        let (_tmp, pool, mut actor, mut rx, _blocked) = setup().await;
+        let uid = Uid(1000);
+        actor.handle_event(focus("example.com")).await;
+        drain_signals(&mut rx);
+        actor.clock.advance(Duration::minutes(6));
+
+        let now = actor.clock.now();
+        let snapshot = tick_snapshot(
+            &actor,
+            uid,
+            Some(PluginInstanceId::new("superseded-bridge")),
+        );
+        actor
+            .apply_domain_tick_outcome(uid, snapshot, Some(probed_domain("example.com")), now)
+            .await
+            .expect("discard stale generation outcome");
+
+        assert!(
+            !drain_signals(&mut rx)
+                .iter()
+                .any(|s| matches!(s, DaemonSignal::UsageUpdated { .. })),
+            "DiscardStaleGeneration must not emit UsageUpdated"
+        );
+        assert_eq!(closed_domain_millis(&pool, "example.com").await, 0);
+        assert!(actor.current_domains.contains_key(&uid));
     }
 
     #[test]
