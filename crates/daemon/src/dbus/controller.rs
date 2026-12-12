@@ -77,43 +77,11 @@ trait DBusFdo {
 struct BridgeClient {
     uid: Uid,
     proxy: BridgeProxy<'static>,
-    /// Wall-clock millis of the bridge's last `PingBridge` (stamped
-    /// at registration too: registering is itself a liveness proof,
-    /// covering the ticks before the bridge's first periodic ping).
-    /// The enforcer tick compares this against its clock, which is
-    /// the system clock in production; a stamp ahead of the enforcer
-    /// clock yields a negative age and is not trusted as fresh.
-    last_ping_millis: i64,
     /// Termination token for this instance's forwarding task,
     /// created at registration and fired when this entry is removed
     /// from the registry (unregister or replacement). Per-entry, so
     /// cancelling a replaced instance never touches its successor.
     cancel_forwarding: CancellationToken,
-}
-
-/// Classified reply to a noted `PingBridge` from a sender.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PingReply {
-    /// This sender is the registered bridge instance for its uid.
-    Matched,
-    /// This sender is not the registered instance, but a newer
-    /// bridge is registered for its uid (anti-flap: the wire reply
-    /// stays `true` so the stale sender cannot flap the live one).
-    ReplacementRegistered,
-    /// No bridge is registered for this sender's uid: the wire
-    /// reply is `false`, the bridge's wedge signal to re-register.
-    Unregistered,
-}
-
-impl PingReply {
-    /// Whether the wire reply is `true` (matched or a replacement
-    /// bridge is registered for the sender's uid).
-    pub fn is_registered(self) -> bool {
-        match self {
-            PingReply::Matched | PingReply::ReplacementRegistered => true,
-            PingReply::Unregistered => false,
-        }
-    }
 }
 
 /// Registry tracking domain-bridge clients, mirroring `PluginRegistry`.
@@ -151,7 +119,6 @@ impl BridgeRegistry {
             BridgeClient {
                 uid,
                 proxy,
-                last_ping_millis: chrono::Utc::now().timestamp_millis(),
                 cancel_forwarding: CancellationToken::new(),
             },
         ) {
@@ -163,41 +130,6 @@ impl BridgeRegistry {
     /// Whether a bridge is currently registered for `uid`.
     pub fn contains_uid(&self, uid: &Uid) -> bool {
         self.by_uid.contains_key(uid)
-    }
-
-    /// Record a `PingBridge` liveness stamp from `sender` (the
-    /// caller's unique bus name, which is the instance id chosen at
-    /// registration). Only the currently registered instance whose
-    /// authenticated uid matches counts; returns that uid on a match,
-    /// otherwise `None`. Liveness only: tracked-domain state lives in
-    /// the enforcer and is never touched here.
-    pub fn note_ping_by_sender(&mut self, sender: &str, uid: Uid, ping_millis: i64) -> Option<Uid> {
-        let instance_id = PluginInstanceId::new(sender);
-        let client = self.clients.get_mut(&instance_id)?;
-        if client.uid != uid {
-            return None;
-        }
-        client.last_ping_millis = ping_millis;
-        Some(client.uid)
-    }
-
-    /// Note a `PingBridge` and classify its reply (see
-    /// [`PingReply`]). Liveness only, as above.
-    pub fn note_ping(&mut self, sender: &str, uid: Uid, ping_millis: i64) -> PingReply {
-        if self.note_ping_by_sender(sender, uid, ping_millis).is_some() {
-            return PingReply::Matched;
-        }
-        if self.contains_uid(&uid) {
-            return PingReply::ReplacementRegistered;
-        }
-        PingReply::Unregistered
-    }
-
-    /// Last recorded ping (wall-clock millis) for `uid`'s registered
-    /// bridge, if any.
-    pub fn last_ping_millis_for_uid(&self, uid: Uid) -> Option<i64> {
-        let instance_id = self.by_uid.get(&uid)?;
-        self.clients.get(instance_id).map(|c| c.last_ping_millis)
     }
 
     /// Remove a bridge registration; returns its uid when it was present.
@@ -245,39 +177,65 @@ impl BridgeRegistry {
         Some((instance_id.clone(), client.proxy.clone()))
     }
 
+    /// Snapshot one registered bridge client's subscription
+    /// essentials (uid, proxy, forwarding-cancel token) under a
+    /// short guard, so callers can drop the registry lock before
+    /// awaiting match establishment in
+    /// [`Self::subscribe_domain_events`].
+    pub(crate) fn domain_subscription(
+        &self,
+        instance_id: &PluginInstanceId,
+    ) -> Option<(Uid, BridgeProxy<'static>, CancellationToken)> {
+        let client = self.clients.get(instance_id)?;
+        Some((
+            client.uid,
+            client.proxy.clone(),
+            client.cancel_forwarding.clone(),
+        ))
+    }
+
     /// Subscribe to a bridge's `DomainEvent` signals, parsed into
     /// [`PlatformEvent`]s. When the stream ends (bridge gone) or the
     /// bridge's unique name disappears from the bus, a final
     /// `DomainUnfocus` is synthesized so the enforcer flushes usage.
     /// `registry_handle` lets the forwarding task fence owner-gone
     /// synthesis for instances a newer bridge has replaced.
-    pub fn subscribe_domain_events(
-        &self,
-        instance_id: &PluginInstanceId,
+    ///
+    /// Both matches (owner-watch and `DomainEvent`) are established
+    /// here (awaited) before this returns, so a caller that replies
+    /// to `RegisterBridge` only after awaiting this method can
+    /// never lose the bridge's resync re-emit: the matches are in
+    /// place before the reply can trigger it. The spawned
+    /// forwarding task owns the created streams.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "subscription essentials are threaded explicitly; a config struct would hide the wiring"
+    )]
+    pub async fn subscribe_domain_events(
         handle: &tokio::runtime::Handle,
         registry_handle: Arc<RwLock<BridgeRegistry>>,
         connection: zbus::Connection,
-    ) -> Option<tokio::sync::mpsc::Receiver<PlatformEvent>> {
-        let client = self.clients.get(instance_id)?;
-        let proxy = client.proxy.clone();
-        let cancel_forwarding = client.cancel_forwarding.clone();
-        let uid = client.uid;
+        instance_id: PluginInstanceId,
+        uid: Uid,
+        proxy: BridgeProxy<'static>,
+        cancel_forwarding: CancellationToken,
+    ) -> tokio::sync::mpsc::Receiver<PlatformEvent> {
         let watched_name = instance_id.as_str().to_owned();
-        let instance_id = instance_id.clone();
+        // Arg0 filter at the bus: only this bridge unique name's
+        // owner changes reach the loop; the in-loop classify on
+        // signal args stays as defense-in-depth.
+        let owner_result = match DBusFdoProxy::new(&connection).await {
+            Ok(fdo) => {
+                fdo.receive_name_owner_changed_with_args(&[(0, watched_name.as_str())])
+                    .await
+            }
+            Err(e) => Err(e),
+        };
+        let stream_result = proxy.receive_domain_event().await;
         let (tx, rx) = tokio::sync::mpsc::channel::<PlatformEvent>(256);
         handle.spawn(async move {
-            let owner_result = match DBusFdoProxy::new(&connection).await {
-                // Arg0 filter at the bus: only this bridge unique
-                // name's owner changes reach the loop; the in-loop
-                // classify on signal args stays as defense-in-depth.
-                Ok(fdo) => {
-                    fdo.receive_name_owner_changed_with_args(&[(0, watched_name.as_str())])
-                        .await
-                }
-                Err(e) => Err(e),
-            };
             forward_domain_events(
-                proxy.receive_domain_event().await,
+                stream_result,
                 owner_result,
                 tx,
                 uid,
@@ -288,7 +246,7 @@ impl BridgeRegistry {
             )
             .await;
         });
-        Some(rx)
+        rx
     }
 }
 
@@ -511,7 +469,6 @@ mod tests {
             BridgeClient {
                 uid,
                 proxy: proxy.clone(),
-                last_ping_millis: 0,
                 cancel_forwarding: CancellationToken::new(),
             },
         );
@@ -526,7 +483,6 @@ mod tests {
             BridgeClient {
                 uid,
                 proxy,
-                last_ping_millis: 0,
                 cancel_forwarding: CancellationToken::new(),
             },
         );
@@ -580,84 +536,6 @@ mod tests {
             "unregistered instance forwarding must be terminated"
         );
         assert!(!registry.contains_uid(&uid));
-    }
-
-    // Given a registered bridge instance ":1.42" for uid 1000, When a
-    // ping is noted by sender, Then only the matching sender+uid pair
-    // stamps liveness; unknown senders and mismatched uids are no-ops.
-    #[tokio::test]
-    async fn note_ping_by_sender_stamps_only_matching_instance_for_uid() {
-        use crate::blocking::test_support::{bridge_proxy_at, spawn_private_bus};
-
-        let Some(bus) = spawn_private_bus() else {
-            eprintln!(
-                "skipping note_ping_by_sender_stamps_only_matching_instance_for_uid: dbus-daemon not available"
-            );
-            return;
-        };
-        let Some(proxy) = bridge_proxy_at(bus.address()).await else {
-            eprintln!(
-                "skipping note_ping_by_sender_stamps_only_matching_instance_for_uid: cannot build bridge proxy"
-            );
-            return;
-        };
-        let mut registry = BridgeRegistry::new();
-        let instance = PluginInstanceId::new(":1.42");
-        registry.clients.insert(
-            instance.clone(),
-            BridgeClient {
-                uid: Uid(1000),
-                proxy,
-                last_ping_millis: 0,
-                cancel_forwarding: CancellationToken::new(),
-            },
-        );
-        registry.by_uid.insert(Uid(1000), instance);
-
-        assert_eq!(
-            registry.note_ping_by_sender(":1.42", Uid(1000), 111),
-            Some(Uid(1000))
-        );
-        assert_eq!(registry.last_ping_millis_for_uid(Uid(1000)), Some(111));
-
-        assert_eq!(registry.note_ping_by_sender(":1.99", Uid(1000), 222), None);
-        assert_eq!(registry.note_ping_by_sender(":1.42", Uid(1001), 222), None);
-        assert_eq!(
-            registry.last_ping_millis_for_uid(Uid(1000)),
-            Some(111),
-            "rejected pings must not move liveness"
-        );
-
-        // Given the same registry, When the ping reply is computed,
-        // Then a matched sender replies Matched and stamps liveness.
-        let reply = registry.note_ping(":1.42", Uid(1000), 333);
-        assert_eq!(reply, PingReply::Matched);
-        assert!(reply.is_registered());
-        assert_eq!(registry.last_ping_millis_for_uid(Uid(1000)), Some(333));
-
-        // Given an unknown sender whose uid has a registered
-        // (replacement) bridge, When the ping reply is computed,
-        // Then it replies ReplacementRegistered (wire true) without
-        // moving the stamp.
-        let reply = registry.note_ping(":1.99", Uid(1000), 444);
-        assert_eq!(reply, PingReply::ReplacementRegistered);
-        assert!(reply.is_registered());
-        assert_eq!(
-            registry.last_ping_millis_for_uid(Uid(1000)),
-            Some(333),
-            "replacement-uid reply must not stamp the unknown sender"
-        );
-
-        // Given an unknown sender whose uid has no registered
-        // bridge, When the ping reply is computed, Then it replies
-        // Unregistered (wire false, the wedge signal).
-        let reply = registry.note_ping(":1.99", Uid(1001), 444);
-        assert_eq!(reply, PingReply::Unregistered);
-        assert!(!reply.is_registered());
-        assert_eq!(
-            registry.note_ping(":1.42", Uid(1001), 444),
-            PingReply::Unregistered
-        );
     }
 
     // Given a DomainEvent subscription that fails to establish, When

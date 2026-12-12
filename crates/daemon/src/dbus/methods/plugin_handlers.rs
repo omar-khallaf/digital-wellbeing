@@ -6,19 +6,11 @@
 
 use crate::platform::PlatformEvent;
 
-/// Spawn a background task that forwards events from a per-plugin receiver
-/// into the daemon-wide event bus. Runs until the plugin disconnects or
-/// the receiver is dropped.
-pub fn spawn_event_forwarder(
-    handle: tokio::runtime::Handle,
-    ev_rx: tokio::sync::mpsc::Receiver<PlatformEvent>,
-    ev_tx: tokio::sync::mpsc::Sender<PlatformEvent>,
-) {
-    spawn_event_forwarder_with_cleanup(handle, ev_rx, ev_tx, || async {});
-}
-
-/// Like [`spawn_event_forwarder`], running `on_end` once forwarding stops
-/// (used to drop the bridge registry entry when its stream closes).
+/// Spawn a background task that forwards events from a per-client receiver
+/// into the daemon-wide event bus, running `on_end` once forwarding
+/// stops (used to drop the bridge/plugin registry entry when its
+/// stream closes). Runs until the client disconnects or the
+/// receiver is dropped.
 pub fn spawn_event_forwarder_with_cleanup<F, Fut>(
     handle: tokio::runtime::Handle,
     ev_rx: tokio::sync::mpsc::Receiver<PlatformEvent>,

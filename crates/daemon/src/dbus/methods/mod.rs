@@ -17,9 +17,10 @@ use wellbeing_core::{
 use zbus::fdo;
 use zbus::interface;
 
-use crate::platform::linux::{BridgeProxy, PluginManagerProxy};
+use crate::platform::PlatformEvent;
+use crate::platform::linux::{BridgeProxy, PluginManagerProxy, PluginRegistry};
 
-use super::controller::{DaemonInterface, PingReply};
+use super::controller::DaemonInterface;
 use super::core::require_root;
 use super::signals;
 use crate::signal::DaemonSignal;
@@ -159,11 +160,11 @@ impl DaemonInterface {
         // A (re-)registration replaces any previous plugin instance
         // for this uid: its tracked focus may predate a focus change
         // that happened while the old instance was down, so the
-        // enforcer drops it and re-probes on the next tick. try_send:
-        // if the internal channel is momentarily full, the 5-minute
-        // tracked-focus age bound reseeds by probe anyway, whereas
-        // awaiting here would delay the RegisterPlugin reply behind
-        // a wedged enforcer.
+        // enforcer drops it and reseeds from the plugin's resync
+        // re-emit. try_send: if the internal channel is momentarily
+        // full, the resync still reseeds tracking, whereas awaiting
+        // here would delay the RegisterPlugin reply behind a wedged
+        // enforcer.
         let _ = self
             .policy_tx
             .try_send(crate::blocking::InternalEvent::PluginRegistered { uid });
@@ -172,16 +173,74 @@ impl DaemonInterface {
         // inline — the previous inline design caused the D-Bus handler to
         // block forever, timing out the plugin's RegisterPlugin call with
         // [org.freedesktop.DBus.Error.NoReply].
+        //
+        // Match-before-reply, owner-watch first: its match is
+        // established before the `Event` match and both before
+        // the reply below, so a plugin death between the two
+        // `AddMatch` round-trips is queued by the bus, not lost
+        // (the `Event` stream does not end on peer disconnect),
+        // and the resync emit on the reply can never race match
+        // establishment.
+        PluginRegistry::spawn_owner_watch(
+            &self.tokio_handle,
+            self.registry.clone(),
+            conn.clone(),
+            instance_clone.clone(),
+            uid,
+        )
+        .await;
+        // Short guard: snapshot the subscription essentials, drop
+        // the lock, then await match establishment without
+        // blocking registry writers for the bus round-trip.
         let ev_rx = {
-            let reg = self.registry.read().await;
-            reg.subscribe_signals(&instance_clone, &self.tokio_handle)
-                .await
+            let snapshot = {
+                let reg = self.registry.read().await;
+                reg.event_subscription(&instance_clone)
+            };
+            match snapshot {
+                Some((sub_uid, proxy, cancel_forwarding)) => Some(
+                    PluginRegistry::subscribe_signals(
+                        &self.tokio_handle,
+                        proxy,
+                        sub_uid,
+                        cancel_forwarding,
+                    )
+                    .await,
+                ),
+                None => None,
+            }
         };
 
         if let Some(ev_rx) = ev_rx {
             let ev_tx = self.event_tx.clone();
+            let cleanup_tx = self.event_tx.clone();
+            let registry = self.registry.clone();
+            let cleanup_instance = instance_clone.clone();
             let handle = self.tokio_handle.clone();
-            plugin_handlers::spawn_event_forwarder(handle, ev_rx, ev_tx);
+            plugin_handlers::spawn_event_forwarder_with_cleanup(
+                handle,
+                ev_rx,
+                ev_tx,
+                move || async move {
+                    // Runs only after the forwarder has drained
+                    // every queued event in order. Fence + claim
+                    // under one write lock: synthesize exactly one
+                    // Unfocus iff this instance still owns the uid
+                    // mapping and its guarded unregister removes
+                    // it. Replacement/tick unregisters already
+                    // removed the mapping, so their cleanups are
+                    // silent; the owner-watch never synthesizes
+                    // itself (it only cancels forwarding).
+                    let claimed = {
+                        let mut reg = registry.write().await;
+                        reg.instance_for_uid(uid).as_ref() == Some(&cleanup_instance)
+                            && reg.unregister(&cleanup_instance).is_some()
+                    };
+                    if claimed {
+                        cleanup_tx.send(PlatformEvent::Unfocus { uid }).await.ok();
+                    }
+                },
+            );
         }
 
         Ok(())
@@ -223,11 +282,10 @@ impl DaemonInterface {
         // for this uid: its tracked domain may predate a tab change
         // that happened while the old instance was down, so the
         // enforcer flushes and clears it and reseeds from the bridge
-        // resync re-emit plus the tick probe. try_send for the same
-        // non-blocking reason as RegisterPlugin: if the internal
-        // channel is momentarily full, the 5-minute tracked-domain
-        // age bound reseeds by probe anyway, whereas awaiting here
-        // would delay the RegisterBridge reply behind a wedged
+        // resync re-emit. try_send for the same non-blocking reason
+        // as RegisterPlugin: if the internal channel is momentarily
+        // full, the resync still reseeds tracking, whereas awaiting
+        // here would delay the RegisterBridge reply behind a wedged
         // enforcer.
         let _ = self
             .policy_tx
@@ -235,14 +293,30 @@ impl DaemonInterface {
 
         // Forward in a spawned task (same pattern as register_plugin):
         // inline forwarding would block the RegisterBridge reply.
+        // Awaited so both matches are established before the reply
+        // can trigger the bridge's resync re-emit (match-before-reply).
+        // Short guard: snapshot first, drop the lock, then await
+        // match establishment without blocking registry writers.
         let ev_rx = {
-            let reg = self.bridge_registry.read().await;
-            reg.subscribe_domain_events(
-                &instance_clone,
-                &self.tokio_handle,
-                self.bridge_registry.clone(),
-                conn.clone(),
-            )
+            let snapshot = {
+                let reg = self.bridge_registry.read().await;
+                reg.domain_subscription(&instance_clone)
+            };
+            match snapshot {
+                Some((sub_uid, proxy, cancel_forwarding)) => Some(
+                    crate::dbus::BridgeRegistry::subscribe_domain_events(
+                        &self.tokio_handle,
+                        self.bridge_registry.clone(),
+                        conn.clone(),
+                        instance_clone.clone(),
+                        sub_uid,
+                        proxy,
+                        cancel_forwarding,
+                    )
+                    .await,
+                ),
+                None => None,
+            }
         };
 
         if let Some(ev_rx) = ev_rx {
@@ -271,84 +345,6 @@ impl DaemonInterface {
         }
 
         Ok(())
-    }
-
-    /// Bridge liveness ping (deliberate wire addition, scoped to this
-    /// method): the bridge initiates the call every minute once
-    /// registered, so the daemon never has to probe back into the
-    /// bridge to learn it is alive. On a match the handler stamps
-    /// ONLY the registry liveness entry: tracked-domain state
-    /// (confirmation, accrual start, blocked entries, event buffer)
-    /// is untouched — liveness is not focus confirmation, and
-    /// refreshing it would mask a missed unfocus.
-    ///
-    /// The reply is the wedge signal: `true` iff this sender is the
-    /// registered instance for its authenticated uid or any bridge
-    /// is registered for that uid (a newer replacement — anti-flap;
-    /// see `BridgeRegistry::note_ping`). `false` tells the
-    /// bridge it is not registered (e.g. unregistered by a tick
-    /// probe failure while its unique name survived), so it clears
-    /// its gate and re-registers. The watcher still owns
-    /// daemon-loss handling on the bridge side; a false reply only
-    /// covers the wedge the watcher cannot see.
-    async fn ping_bridge(
-        &self,
-        #[zbus(connection)] conn: &zbus::Connection,
-        #[zbus(header)] header: zbus::message::Header<'_>,
-    ) -> fdo::Result<bool> {
-        let sender_str = header
-            .sender()
-            .ok_or_else(|| fdo::Error::Failed("no sender".into()))?
-            .to_owned();
-        let uid = self.auth_cache.authenticate(conn, header).await?;
-        let ping_millis = chrono::Utc::now().timestamp_millis();
-        let reply = {
-            let mut reg = self.bridge_registry.write().await;
-            reg.note_ping(&sender_str, uid, ping_millis)
-        };
-        if reply != PingReply::Matched {
-            tracing::warn!(?uid, sender = %sender_str, reply = ?reply, "PingBridge from unregistered bridge sender; stamp ignored");
-        }
-        Ok(reply.is_registered())
-    }
-
-    /// Plugin liveness ping (deliberate wire addition, scoped to
-    /// this method): the plugin initiates the call every minute
-    /// once registered, so the daemon never has to probe back into
-    /// the plugin to learn it is alive. On a match the handler
-    /// stamps ONLY the registry liveness entry: tracked-focus
-    /// state (confirmation, blocked entries) is untouched —
-    /// liveness is not focus confirmation, and refreshing it would
-    /// mask a missed unfocus.
-    ///
-    /// The reply is the wedge signal: `true` iff this sender is the
-    /// registered instance for its authenticated uid or any plugin
-    /// is registered for that uid (a newer replacement — anti-flap;
-    /// see `PluginRegistry::note_ping`). `false` tells the plugin
-    /// it is not registered (e.g. unregistered by a tick probe
-    /// failure while its unique name survived), so it clears its
-    /// gate and re-registers. The watcher still owns daemon-loss
-    /// handling on the plugin side; a false reply only covers the
-    /// wedge the watcher cannot see.
-    async fn ping_plugin(
-        &self,
-        #[zbus(connection)] conn: &zbus::Connection,
-        #[zbus(header)] header: zbus::message::Header<'_>,
-    ) -> fdo::Result<bool> {
-        let sender_str = header
-            .sender()
-            .ok_or_else(|| fdo::Error::Failed("no sender".into()))?
-            .to_owned();
-        let uid = self.auth_cache.authenticate(conn, header).await?;
-        let ping_millis = chrono::Utc::now().timestamp_millis();
-        let registered = {
-            let mut reg = self.registry.write().await;
-            reg.note_ping(&sender_str, uid, ping_millis)
-        };
-        if !registered {
-            tracing::warn!(?uid, sender = %sender_str, "PingPlugin from unregistered plugin sender; stamp ignored");
-        }
-        Ok(registered)
     }
 
     async fn get_blocked_apps(

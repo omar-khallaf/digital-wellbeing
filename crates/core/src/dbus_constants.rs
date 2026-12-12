@@ -60,16 +60,6 @@ pub const GET_BLOCKED_APPS_FOR_USER_METHOD: &str = "GetBlockedAppsForUser";
 /// Registers the compositor bridge so the daemon can push block state.
 pub const REGISTER_BRIDGE_METHOD: &str = "RegisterBridge";
 
-/// Bridge liveness ping to the daemon (no args, no return). Deliberate
-/// wire addition scoped to this method only: the bridge initiates the
-/// call, so liveness never depends on the daemon probing back into
-/// the bridge over a bus direction that may be broker-blocked.
-pub const PING_BRIDGE_METHOD: &str = "PingBridge";
-
-/// Returns the bridge's currently focused domain as a `(usu)` struct,
-/// mirroring the plugin's `GetFocusState` probe.
-pub const GET_CURRENT_DOMAIN_METHOD: &str = "GetCurrentDomain";
-
 /// Asks the session agent for a uid to display a notification: title
 /// and body strings, no return payload (failure is a D-Bus error
 /// reply). Both the plugin (`Plugin` interface) and the browser
@@ -103,17 +93,6 @@ pub const DELETE_POLICY_FOR_USER_METHOD: &str = "DeletePolicyForUser";
 
 /// Registers the compositor plugin.
 pub const REGISTER_PLUGIN_METHOD: &str = "RegisterPlugin";
-
-/// Plugin liveness ping to the daemon (no args, returns `b`).
-/// Deliberate wire addition scoped to this method only: the plugin
-/// initiates the call, so liveness never depends on the daemon
-/// probing back into the plugin over a bus direction that may be
-/// broker-blocked. The reply is `true` iff the sender is the
-/// registered plugin instance for its authenticated uid or any
-/// plugin is registered for that uid (anti-flap mirror of
-/// [`PING_BRIDGE_METHOD`]); `false` tells the plugin it is not
-/// registered, so it clears its gate and re-registers.
-pub const PING_PLUGIN_METHOD: &str = "PingPlugin";
 
 /// Returns all blocked domains across users.
 pub const GET_BLOCKED_DOMAINS_METHOD: &str = "GetBlockedDomains";
@@ -229,17 +208,6 @@ pub const DOMAIN_EVENT_TAG_UNFOCUS: u32 = 1;
 /// DomainEvent tag for Block — bridge-side notice that a domain is blocked.
 pub const DOMAIN_EVENT_TAG_BLOCK: u32 = 2;
 
-/// Index: tag (u32) — DomainEvent variant discriminator.
-pub const DOMAIN_EVENT_FIELD_TAG: usize = 0;
-
-/// Index: domain (string) — focused domain (Focus, Block).
-pub const DOMAIN_EVENT_FIELD_DOMAIN: usize = 1;
-
-/// Index: tab_id (u32) — originating tab identifier.
-pub const DOMAIN_EVENT_FIELD_TAB_ID: usize = 2;
-
-pub const DOMAIN_EVENT_STRUCT_FIELD_COUNT: usize = 3;
-
 // ═════════════════════════════════════════════════════════════════════════════
 // D-Bus type signatures (cross-language contract)
 //
@@ -273,7 +241,6 @@ mod tests {
         assert_eq!(GET_BLOCKED_APPS_METHOD, "GetBlockedApps");
         assert_eq!(GET_BLOCKED_APPS_FOR_USER_METHOD, "GetBlockedAppsForUser");
         assert_eq!(REGISTER_BRIDGE_METHOD, "RegisterBridge");
-        assert_eq!(PING_BRIDGE_METHOD, "PingBridge");
         assert_eq!(LIST_POLICIES_METHOD, "ListPolicies");
         assert_eq!(LIST_POLICIES_FOR_USER_METHOD, "ListPoliciesForUser");
         assert_eq!(CREATE_POLICY_METHOD, "CreatePolicy");
@@ -283,7 +250,6 @@ mod tests {
         assert_eq!(DELETE_POLICY_METHOD, "DeletePolicy");
         assert_eq!(DELETE_POLICY_FOR_USER_METHOD, "DeletePolicyForUser");
         assert_eq!(REGISTER_PLUGIN_METHOD, "RegisterPlugin");
-        assert_eq!(PING_PLUGIN_METHOD, "PingPlugin");
         assert_eq!(GET_BLOCKED_DOMAINS_METHOD, "GetBlockedDomains");
         assert_eq!(
             GET_BLOCKED_DOMAINS_FOR_USER_METHOD,
@@ -306,7 +272,6 @@ mod tests {
     #[test]
     fn bridge_contract_constants_match_roadmap() {
         assert_eq!(BRIDGE_INTERFACE, "org.wellbeing.v1.Bridge");
-        assert_eq!(GET_CURRENT_DOMAIN_METHOD, "GetCurrentDomain");
         // One member name shared by both session-agent interfaces.
         assert_eq!(NOTIFY_USER_METHOD, "NotifyUser");
         assert_ne!(PLUGIN_INTERFACE, BRIDGE_INTERFACE);
@@ -315,7 +280,6 @@ mod tests {
         assert_eq!(DOMAIN_EVENT_TAG_FOCUS, 0);
         assert_eq!(DOMAIN_EVENT_TAG_UNFOCUS, 1);
         assert_eq!(DOMAIN_EVENT_TAG_BLOCK, 2);
-        assert_eq!(DOMAIN_EVENT_STRUCT_FIELD_COUNT, 3);
     }
 
     #[test]
