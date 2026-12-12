@@ -104,6 +104,17 @@ pub const DELETE_POLICY_FOR_USER_METHOD: &str = "DeletePolicyForUser";
 /// Registers the compositor plugin.
 pub const REGISTER_PLUGIN_METHOD: &str = "RegisterPlugin";
 
+/// Plugin liveness ping to the daemon (no args, returns `b`).
+/// Deliberate wire addition scoped to this method only: the plugin
+/// initiates the call, so liveness never depends on the daemon
+/// probing back into the plugin over a bus direction that may be
+/// broker-blocked. The reply is `true` iff the sender is the
+/// registered plugin instance for its authenticated uid or any
+/// plugin is registered for that uid (anti-flap mirror of
+/// [`PING_BRIDGE_METHOD`]); `false` tells the plugin it is not
+/// registered, so it clears its gate and re-registers.
+pub const PING_PLUGIN_METHOD: &str = "PingPlugin";
+
 /// Returns all blocked domains across users.
 pub const GET_BLOCKED_DOMAINS_METHOD: &str = "GetBlockedDomains";
 
@@ -272,6 +283,7 @@ mod tests {
         assert_eq!(DELETE_POLICY_METHOD, "DeletePolicy");
         assert_eq!(DELETE_POLICY_FOR_USER_METHOD, "DeletePolicyForUser");
         assert_eq!(REGISTER_PLUGIN_METHOD, "RegisterPlugin");
+        assert_eq!(PING_PLUGIN_METHOD, "PingPlugin");
         assert_eq!(GET_BLOCKED_DOMAINS_METHOD, "GetBlockedDomains");
         assert_eq!(
             GET_BLOCKED_DOMAINS_FOR_USER_METHOD,

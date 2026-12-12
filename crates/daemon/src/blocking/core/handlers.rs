@@ -1055,6 +1055,148 @@ mod tests {
         assert!(drain_signals(&mut rx).is_empty());
     }
 
+    /// Given a registered plugin with a fresh ping but no tracked
+    /// focus, when the Flush tick fires, then the plugin is alive
+    /// and currently unfocused: no probe, no unregister, no emit.
+    #[tokio::test]
+    async fn ping_fresh_untracked_plugin_skips_tick_probe() {
+        use crate::platform::Platform;
+        let (_tmp, _pool, mut actor, mut rx, _blocked) =
+            crate::blocking::test_support::setup().await;
+        let instance_id = PluginInstanceId::new("plugin-ping-untracked");
+        if !register_proxy_plugin(&actor, Uid(1000), instance_id.clone()).await {
+            eprintln!(
+                "skipping ping_fresh_untracked_plugin_skips_tick_probe: dbus-daemon not available"
+            );
+            return;
+        }
+        // Given a ping recorded at t0 in registry liveness.
+        let t0 = actor.clock.now().timestamp_millis();
+        assert!(actor.platform.registry().write().await.note_ping(
+            instance_id.as_str(),
+            Uid(1000),
+            t0
+        ));
+
+        // When 4 minutes pass and the Flush tick fires, then the ping
+        // is fresh, so no probe is attempted against the unreachable
+        // proxy plugin: registration survives and nothing is emitted.
+        actor.clock.advance(Duration::minutes(4));
+        actor
+            .handle_internal_event(InternalEvent::Flush(None), "test tick")
+            .await;
+        assert!(
+            actor
+                .platform
+                .registry()
+                .read()
+                .await
+                .registered_uids()
+                .contains(&Uid(1000)),
+            "ping-fresh untracked plugin must not be probed/unregistered"
+        );
+        let signals = drain_signals(&mut rx);
+        assert!(
+            !signals
+                .iter()
+                .any(|s| matches!(s, DaemonSignal::UsageUpdated { .. })),
+            "ping-fresh untracked tick must skip silently: {signals:?}"
+        );
+    }
+
+    /// Given tracked focus confirmed 8 minutes ago and a plugin ping
+    /// 4 minutes old, when the Flush tick fires, then the stale entry
+    /// is evaluated and UsageUpdated emitted without a probe: the
+    /// proxy-only plugin is unreachable, so a probe would unregister
+    /// it and emit nothing.
+    #[tokio::test]
+    async fn ping_fresh_stale_tracked_plugin_skips_probe_and_emits() {
+        use crate::platform::Platform;
+        let (_tmp, _pool, mut actor, mut rx, _blocked) =
+            crate::blocking::test_support::setup().await;
+        actor
+            .handle_event(app_focus_event("firefox", Uid(1000)))
+            .await;
+        drain_signals(&mut rx);
+        let instance_id = PluginInstanceId::new("plugin-ping-stale-tracked");
+        if !register_proxy_plugin(&actor, Uid(1000), instance_id.clone()).await {
+            eprintln!(
+                "skipping ping_fresh_stale_tracked_plugin_skips_probe_and_emits: dbus-daemon not available"
+            );
+            return;
+        }
+        actor.clock.advance(Duration::minutes(4));
+        let ping_at = actor.clock.now().timestamp_millis();
+        assert!(actor.platform.registry().write().await.note_ping(
+            instance_id.as_str(),
+            Uid(1000),
+            ping_at
+        ));
+
+        // When 4 more minutes pass and the Flush tick fires, then the
+        // tracked entry (8min) is stale but the ping (4min) is fresh:
+        // evaluate + emit, no probe against the unreachable proxy.
+        actor.clock.advance(Duration::minutes(4));
+        actor
+            .handle_internal_event(InternalEvent::Flush(None), "test tick")
+            .await;
+        assert!(
+            actor
+                .platform
+                .registry()
+                .read()
+                .await
+                .registered_uids()
+                .contains(&Uid(1000)),
+            "ping-fresh stale-tracked plugin must not be probed/unregistered"
+        );
+        let signals = drain_signals(&mut rx);
+        assert!(
+            signals
+                .iter()
+                .any(|s| matches!(s, DaemonSignal::UsageUpdated { uid: Uid(1000) })),
+            "ping-fresh stale-tracked tick must emit UsageUpdated: {signals:?}"
+        );
+    }
+
+    /// Given a registered plugin whose ping stamp is ahead of the
+    /// enforcer clock (negative age, e.g. a wall-clock step), when
+    /// the Flush tick fires, then the stamp is distrusted: the tick
+    /// probes, the unreachable proxy fails, and the plugin is
+    /// unregistered by the stale-registration cleanup.
+    #[tokio::test]
+    async fn future_plugin_ping_stamp_is_distrusted_and_tick_probes() {
+        use crate::platform::Platform;
+        let (_tmp, _pool, mut actor, _rx, _blocked) = crate::blocking::test_support::setup().await;
+        let instance_id = PluginInstanceId::new("plugin-ping-future-stamp");
+        if !register_proxy_plugin(&actor, Uid(1000), instance_id.clone()).await {
+            eprintln!(
+                "skipping future_plugin_ping_stamp_is_distrusted_and_tick_probes: dbus-daemon not available"
+            );
+            return;
+        }
+        let future_ping = actor.clock.now().timestamp_millis() + 600_000;
+        assert!(actor.platform.registry().write().await.note_ping(
+            instance_id.as_str(),
+            Uid(1000),
+            future_ping
+        ));
+
+        actor
+            .handle_internal_event(InternalEvent::Flush(None), "test tick")
+            .await;
+        assert!(
+            !actor
+                .platform
+                .registry()
+                .read()
+                .await
+                .registered_uids()
+                .contains(&Uid(1000)),
+            "future ping stamp must be distrusted: tick probes and unregisters"
+        );
+    }
+
     /// Given tracked focus, when a plugin (re-)registration for the
     /// uid is delivered, then tracked focus is cleared and the next
     /// tick evaluation falls back to the plugin probe.
@@ -1210,6 +1352,33 @@ mod tests {
             return false;
         };
         bridge_registry
+            .write()
+            .await
+            .register(instance_id, uid, proxy);
+        true
+    }
+
+    /// Register a proxy-only fake plugin instance (for ping-fresh
+    /// tick tests). False when no private bus is available to build
+    /// a proxy; callers skip with a message. The bus is dropped on
+    /// return, leaving the proxy unreachable: a tick probe would
+    /// fail, so surviving registration proves no probe was attempted.
+    async fn register_proxy_plugin(
+        actor: &TestActor,
+        uid: Uid,
+        instance_id: PluginInstanceId,
+    ) -> bool {
+        use crate::blocking::test_support::{plugin_proxy_at, spawn_private_bus};
+        use crate::platform::Platform;
+        let Some(bus) = spawn_private_bus() else {
+            return false;
+        };
+        let Some(proxy) = plugin_proxy_at(bus.address()).await else {
+            return false;
+        };
+        actor
+            .platform
+            .registry()
             .write()
             .await
             .register(instance_id, uid, proxy);

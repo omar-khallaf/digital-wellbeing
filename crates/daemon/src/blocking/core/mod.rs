@@ -531,6 +531,22 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
         Ok(())
     }
 
+    /// Whether `uid`'s registered plugin pinged within the trust
+    /// window. A stamp ahead of the enforcer clock (negative age,
+    /// e.g. a wall-clock step) is not trusted as fresh.
+    async fn plugin_ping_fresh(&self, uid: Uid, now_millis: i64) -> bool {
+        let Some(last_ping) = self
+            .platform
+            .registry()
+            .read()
+            .await
+            .last_ping_millis_for_uid(uid)
+        else {
+            return false;
+        };
+        (0..=TRACKED_DOMAIN_MAX_AGE_MS).contains(&(now_millis - last_ping))
+    }
+
     /// Query one UID's current focus and enforce policies. Used by
     /// [`evaluate_and_enforce`] to parallelise per-UID plugin RTTs.
     async fn evaluate_single_uid(
@@ -543,13 +559,28 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
         // entries older than TRACKED_FOCUS_MAX_AGE_MS fall through to
         // the `GetFocusState` query below, which re-seeds the entry
         // and detects a silently dead plugin (unregister cleanup).
-        if let Some(tracked) = self.tracked_focus(uid).await
+        let tracked = self.tracked_focus(uid).await;
+        if let Some(tracked) = &tracked
             && now.timestamp_millis() - tracked.confirmed_millis <= TRACKED_FOCUS_MAX_AGE_MS
         {
             let app_class = &tracked.app_class;
             debug!(?uid, %app_class, "evaluate_and_enforce: evaluating tracked focused app");
             self.evaluate_and_apply(uid, app_class, now).await?;
             self.emit_signal(DaemonSignal::UsageUpdated { uid });
+            return Ok(());
+        }
+        // A fresh plugin ping proves the plugin is alive without a
+        // probe round-trip (which the system-bus policy may deny):
+        // a stale tracked entry still evaluates and emits,
+        // while an untracked uid is alive-but-unfocused, so the tick
+        // skips silently — no probe, no unregister, no emit.
+        if self.plugin_ping_fresh(uid, now.timestamp_millis()).await {
+            if let Some(tracked) = &tracked {
+                debug!(?uid, %tracked.app_class, "evaluate_and_enforce: evaluating stale tracked focused app (plugin ping fresh)");
+                self.evaluate_and_apply(uid, &tracked.app_class, now)
+                    .await?;
+                self.emit_signal(DaemonSignal::UsageUpdated { uid });
+            }
             return Ok(());
         }
         let reg = self.platform.registry();

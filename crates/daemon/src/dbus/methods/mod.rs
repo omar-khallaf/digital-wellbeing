@@ -312,6 +312,45 @@ impl DaemonInterface {
         Ok(reply.is_registered())
     }
 
+    /// Plugin liveness ping (deliberate wire addition, scoped to
+    /// this method): the plugin initiates the call every minute
+    /// once registered, so the daemon never has to probe back into
+    /// the plugin to learn it is alive. On a match the handler
+    /// stamps ONLY the registry liveness entry: tracked-focus
+    /// state (confirmation, blocked entries) is untouched —
+    /// liveness is not focus confirmation, and refreshing it would
+    /// mask a missed unfocus.
+    ///
+    /// The reply is the wedge signal: `true` iff this sender is the
+    /// registered instance for its authenticated uid or any plugin
+    /// is registered for that uid (a newer replacement — anti-flap;
+    /// see `PluginRegistry::note_ping`). `false` tells the plugin
+    /// it is not registered (e.g. unregistered by a tick probe
+    /// failure while its unique name survived), so it clears its
+    /// gate and re-registers. The watcher still owns daemon-loss
+    /// handling on the plugin side; a false reply only covers the
+    /// wedge the watcher cannot see.
+    async fn ping_plugin(
+        &self,
+        #[zbus(connection)] conn: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> fdo::Result<bool> {
+        let sender_str = header
+            .sender()
+            .ok_or_else(|| fdo::Error::Failed("no sender".into()))?
+            .to_owned();
+        let uid = self.auth_cache.authenticate(conn, header).await?;
+        let ping_millis = chrono::Utc::now().timestamp_millis();
+        let registered = {
+            let mut reg = self.registry.write().await;
+            reg.note_ping(&sender_str, uid, ping_millis)
+        };
+        if !registered {
+            tracing::warn!(?uid, sender = %sender_str, "PingPlugin from unregistered plugin sender; stamp ignored");
+        }
+        Ok(registered)
+    }
+
     async fn get_blocked_apps(
         &self,
         #[zbus(connection)] conn: &zbus::Connection,

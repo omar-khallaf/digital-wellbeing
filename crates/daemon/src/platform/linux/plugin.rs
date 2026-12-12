@@ -51,11 +51,22 @@ pub trait PluginManager {
 pub struct PluginManagerClient {
     pub uid: Uid,
     proxy: PluginManagerProxy<'static>,
+    /// Wall-clock millis of the plugin's last `PingPlugin` (stamped
+    /// at registration too: registering is itself a liveness proof,
+    /// covering the ticks before the plugin's first periodic ping).
+    /// The enforcer tick compares this against its clock, which is
+    /// the system clock in production; a stamp ahead of the enforcer
+    /// clock yields a negative age and is not trusted as fresh.
+    last_ping_millis: i64,
 }
 
 impl PluginManagerClient {
     pub fn new(uid: Uid, proxy: PluginManagerProxy<'static>) -> Self {
-        Self { uid, proxy }
+        Self {
+            uid,
+            proxy,
+            last_ping_millis: 0,
+        }
     }
 
     /// Query the plugin's current focus state via `GetFocusState` D-Bus method.
@@ -110,9 +121,42 @@ impl PluginRegistry {
             self.clients.remove(&old_id);
             warn!(?uid, "replaced plugin instance");
         }
-        let client = PluginManagerClient::new(uid, proxy);
+        let mut client = PluginManagerClient::new(uid, proxy);
+        client.last_ping_millis = chrono::Utc::now().timestamp_millis();
         info!(?instance_id, ?uid, "plugin registered");
         self.clients.insert(instance_id, client);
+    }
+
+    /// Whether a plugin is currently registered for `uid`.
+    pub fn contains_uid(&self, uid: &Uid) -> bool {
+        self.by_uid.contains_key(uid)
+    }
+
+    /// Record a `PingPlugin` liveness stamp from `sender` (the
+    /// caller's unique bus name, which is the instance id chosen at
+    /// registration) and classify the wire reply. Only the
+    /// currently registered instance whose authenticated uid
+    /// matches stamps liveness; `true` iff matched or a plugin is
+    /// registered for `uid` (a newer replacement — anti-flap, the
+    /// stale sender must not learn `false` and flap the live one).
+    /// Liveness only: tracked-focus state lives in the enforcer and
+    /// is never touched here.
+    pub fn note_ping(&mut self, sender: &str, uid: Uid, ping_millis: i64) -> bool {
+        let instance_id = PluginInstanceId::new(sender);
+        if let Some(client) = self.clients.get_mut(&instance_id)
+            && client.uid == uid
+        {
+            client.last_ping_millis = ping_millis;
+            return true;
+        }
+        self.contains_uid(&uid)
+    }
+
+    /// Last recorded ping (wall-clock millis) for `uid`'s registered
+    /// plugin, if any.
+    pub fn last_ping_millis_for_uid(&self, uid: Uid) -> Option<i64> {
+        let instance_id = self.by_uid.get(&uid)?;
+        self.clients.get(instance_id).map(|c| c.last_ping_millis)
     }
 
     pub fn unregister(&mut self, instance_id: &PluginInstanceId) {
@@ -315,5 +359,59 @@ pub fn parse_event_payload(val: OwnedValue, uid: Uid) -> Option<PlatformEvent> {
             warn!(?uid, tag_debug = ?tag, "parse_event_payload: unknown event tag");
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Given a registered plugin instance ":1.42" for uid 1000, When a
+    // ping is noted, Then only the matching sender+uid pair stamps
+    // liveness and replies true; a sender whose uid has a registered
+    // (replacement) plugin replies true without stamping; a sender
+    // whose uid has no plugin replies false.
+    #[tokio::test]
+    async fn note_ping_stamps_only_matching_instance_and_classifies_reply() {
+        use crate::blocking::test_support::{plugin_proxy_at, spawn_private_bus};
+
+        let Some(bus) = spawn_private_bus() else {
+            eprintln!(
+                "skipping note_ping_stamps_only_matching_instance_and_classifies_reply: dbus-daemon not available"
+            );
+            return;
+        };
+        let Some(proxy) = plugin_proxy_at(bus.address()).await else {
+            eprintln!(
+                "skipping note_ping_stamps_only_matching_instance_and_classifies_reply: cannot build plugin proxy"
+            );
+            return;
+        };
+        let mut registry = PluginRegistry::new();
+        registry.register(PluginInstanceId::new(":1.42"), Uid(1000), proxy);
+        assert!(
+            registry
+                .last_ping_millis_for_uid(Uid(1000))
+                .is_some_and(|stamp| stamp > 0),
+            "register must stamp liveness"
+        );
+
+        assert!(registry.note_ping(":1.42", Uid(1000), 111));
+        assert_eq!(registry.last_ping_millis_for_uid(Uid(1000)), Some(111));
+
+        assert!(
+            registry.note_ping(":1.99", Uid(1000), 222),
+            "replacement-uid ping must reply true"
+        );
+        assert_eq!(
+            registry.last_ping_millis_for_uid(Uid(1000)),
+            Some(111),
+            "replacement-uid ping must not stamp the unknown sender"
+        );
+
+        assert!(!registry.note_ping(":1.99", Uid(1001), 444));
+        assert!(!registry.note_ping(":1.42", Uid(1001), 444));
+        assert_eq!(registry.last_ping_millis_for_uid(Uid(1000)), Some(111));
+        assert_eq!(registry.last_ping_millis_for_uid(Uid(1001)), None);
     }
 }
