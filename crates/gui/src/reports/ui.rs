@@ -24,7 +24,11 @@ use crate::components::{
     self as cmp, Card, RepAppsDelegate, RepDomainsDelegate, RepTitlesDelegate, TimeRangeSelector,
     format_duration,
 };
-use crate::dashboard::DayTimelineRow;
+use crate::dashboard::IntervalSelection;
+use crate::dashboard::{
+    BlockKeyHandler, DayTimelineRow, TimelineTrackInteraction, TrackBoundsCell,
+    new_track_bounds_cell,
+};
 use crate::theme::{self, rad, sp};
 
 use super::domain::{DailyBar, ReportsViewModel};
@@ -43,6 +47,10 @@ pub struct ReportsView {
     pub show_custom: bool,
     pub apply_enabled: bool,
     pub screen: WeakEntity<ReportsScreen>,
+    pub selection: IntervalSelection,
+    pub track_bounds: std::collections::HashMap<chrono::NaiveDate, TrackBoundsCell>,
+    pub track_focus: std::collections::HashMap<chrono::NaiveDate, FocusHandle>,
+    pub track_focus_fallback: FocusHandle,
 }
 
 impl RenderOnce for ReportsView {
@@ -146,9 +154,62 @@ impl RenderOnce for ReportsView {
                                         .iter()
                                         .rev()
                                         .map(|tl| {
+                                            // Per-row timeline events reach
+                                            // the screen through the weak
+                                            // handle, mutated inside handlers.
+                                            let hover_screen = self.screen.clone();
+                                            let on_hover: BlockKeyHandler =
+                                                Arc::new(move |key, app| {
+                                                    if let Some(screen) = hover_screen.upgrade() {
+                                                        screen.update(app, |screen, cx| {
+                                                            screen.set_timeline_preview(key, cx)
+                                                        });
+                                                    }
+                                                });
+                                            let press_screen = self.screen.clone();
+                                            let on_press: BlockKeyHandler =
+                                                Arc::new(move |key, app| {
+                                                    if let Some(screen) = press_screen.upgrade() {
+                                                        screen.update(app, |screen, cx| {
+                                                            screen.press_timeline_block(key, cx)
+                                                        });
+                                                    }
+                                                });
+                                            let escape_screen = self.screen.clone();
+                                            let on_escape: Arc<dyn Fn(&mut App)> =
+                                                Arc::new(move |app| {
+                                                    if let Some(screen) = escape_screen.upgrade() {
+                                                        screen.update(app, |screen, cx| {
+                                                            screen.clear_timeline_pin(cx)
+                                                        });
+                                                    }
+                                                });
                                             RenderOnce::render(
                                                 DayTimelineRow {
                                                     timeline: tl.clone(),
+                                                    active: self.selection.active().cloned(),
+                                                    interaction: TimelineTrackInteraction {
+                                                        element_id: format!(
+                                                            "timeline-track-reports-{}",
+                                                            tl.date
+                                                        )
+                                                        .into(),
+                                                        bounds: self
+                                                            .track_bounds
+                                                            .get(&tl.date)
+                                                            .cloned()
+                                                            .unwrap_or_else(new_track_bounds_cell),
+                                                        focus_handle: self
+                                                            .track_focus
+                                                            .get(&tl.date)
+                                                            .cloned()
+                                                            .unwrap_or_else(|| {
+                                                                self.track_focus_fallback.clone()
+                                                            }),
+                                                        on_hover,
+                                                        on_press,
+                                                        on_escape,
+                                                    },
                                                 },
                                                 window,
                                                 cx,

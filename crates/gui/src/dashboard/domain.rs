@@ -69,6 +69,10 @@ pub struct TimelineBlock {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DayTimeline {
     pub date: NaiveDate,
+    /// Build-time instant the builders resolved open blocks against.
+    /// Rendering reads this stored value (popup/aggregates/paint agree
+    /// until the next publish); it never calls `Utc::now()` at render.
+    pub now: DateTime<Utc>,
     pub blocks: Vec<TimelineBlock>,
     /// Sum of all focus-interval millis (excluding gaps).
     pub total_focus_millis: i64,
@@ -145,6 +149,11 @@ pub struct TimelineFragment {
     /// Millis from the hour boundary to this fragment's start
     /// (e.g. a fragment at 05:36 in hour 5 has start_offset = 36 min).
     pub start_offset: i64,
+    /// Start instant (epoch millis) of the owning `TimelineBlock`.
+    /// Hour fragments of one hour-crossing block share this value, so a
+    /// fragment resolves to its whole block regardless of which hour
+    /// bucket it sits in.
+    pub block_start_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq)]

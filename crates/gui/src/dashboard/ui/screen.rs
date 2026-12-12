@@ -22,7 +22,10 @@ use crate::theme::{color_from_str, danger, parse_hex};
 use crate::vm_change::arc_payload_changed;
 
 use super::super::domain::DashboardViewModel;
+use super::super::selection::BlockKey;
+use super::super::selection::IntervalSelection;
 use super::DashboardView;
+use super::charts::{TrackBoundsCell, new_track_bounds_cell};
 
 pub struct DashboardScreen {
     vm: Option<Arc<DashboardViewModel>>,
@@ -32,6 +35,12 @@ pub struct DashboardScreen {
     pie_app_view: Entity<PieChartView>,
     pie_category_view: Entity<PieChartView>,
     pie_domain_view: Entity<PieChartView>,
+    /// Day-timeline hover/pin selection (screen-owned: the VM is
+    /// replaced wholesale on publish, this state re-matches instead).
+    selection: IntervalSelection,
+    /// Last painted track bounds for pointer hit-testing (see charts).
+    track_bounds: TrackBoundsCell,
+    track_focus: FocusHandle,
     /// Stored receiver task: dropping the screen cancels it.
     _vm_task: Task<()>,
 }
@@ -51,15 +60,19 @@ impl DashboardScreen {
         let pie_app_view = cx.new(|_| PieChartView {
             id: "pie-by-app",
             slices: Vec::new(),
+            emphasized_app_class: None,
         });
         let pie_category_view = cx.new(|_| PieChartView {
             id: "pie-by-category",
             slices: Vec::new(),
+            emphasized_app_class: None,
         });
         let pie_domain_view = cx.new(|_| PieChartView {
             id: "pie-by-domain",
             slices: Vec::new(),
+            emphasized_app_class: None,
         });
+        let track_focus = cx.focus_handle();
 
         // Watch receiver lives on this entity: `cx.spawn` hands the
         // closure a `WeakEntity<Self>`; each publish becomes one
@@ -80,6 +93,9 @@ impl DashboardScreen {
             pie_app_view,
             pie_category_view,
             pie_domain_view,
+            selection: IntervalSelection::default(),
+            track_bounds: new_track_bounds_cell(),
+            track_focus,
             _vm_task,
         }
     }
@@ -98,8 +114,71 @@ impl DashboardScreen {
             return;
         }
         self.vm = vm;
+        // Live re-match: preview/pin survive only if their block still
+        // exists in the republished day timeline (popup/aggregates then
+        // read the new build's stored `now`).
+        let scope: Vec<&crate::dashboard::DayTimeline> = self
+            .vm
+            .as_ref()
+            .and_then(|vm| vm.day_timeline.as_deref())
+            .into_iter()
+            .collect();
+        self.selection.refresh(&scope);
         self.sync_dashboard(cx);
         cx.notify();
+    }
+
+    /// Timeline hover event (outside render): preview the resolved
+    /// block, or end the preview when the pointer is over a gap/left.
+    pub(crate) fn set_timeline_preview(
+        &mut self,
+        key: Option<BlockKey>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.selection.set_preview(key) {
+            self.sync_pie_emphasis(cx);
+            cx.notify();
+        }
+    }
+
+    /// Timeline press event (outside render): pin the resolved block
+    /// (re-click pinned or gap press clears; another block moves it).
+    pub(crate) fn press_timeline_block(
+        &mut self,
+        key: Option<BlockKey>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.selection.click(key) {
+            self.sync_pie_emphasis(cx);
+            cx.notify();
+        }
+    }
+
+    /// Escape on the focused track: clear the pin.
+    pub(crate) fn clear_timeline_pin(&mut self, cx: &mut Context<'_, Self>) {
+        if self.selection.clear_pinned() {
+            self.sync_pie_emphasis(cx);
+            cx.notify();
+        }
+    }
+
+    /// Push the selection's active app into the app-pie view: its slice
+    /// emphasizes, others dim; an app folded into "Other" emphasizes
+    /// nothing (see `resolve_pie_emphasis`).
+    fn sync_pie_emphasis(&mut self, cx: &mut Context<'_, Self>) {
+        let emphasized = self.vm.as_ref().map(|vm| {
+            crate::chart::resolve_pie_emphasis(
+                &vm.pie_app,
+                self.selection.active().map(|k| k.app_class.as_str()),
+            )
+        });
+        let emphasized = emphasized.flatten();
+        self.pie_app_view.update(cx, |state, cx| {
+            if state.emphasized_app_class != emphasized {
+                state.emphasized_app_class = emphasized;
+                cx.notify();
+            }
+        });
     }
 
     /// Push dashboard VM lists/pies into their delegates/chart entities.
@@ -193,6 +272,10 @@ impl DashboardScreen {
             state.slices = slices;
             cx.notify();
         });
+
+        // Selection emphasis follows the freshly pushed slices (and any
+        // refresh re-match above).
+        self.sync_pie_emphasis(cx);
     }
 }
 
@@ -208,6 +291,10 @@ impl Render for DashboardScreen {
                     pie_app_view: self.pie_app_view.clone(),
                     pie_category_view: self.pie_category_view.clone(),
                     pie_domain_view: self.pie_domain_view.clone(),
+                    screen: cx.weak_entity(),
+                    selection: self.selection.clone(),
+                    track_bounds: self.track_bounds.clone(),
+                    track_focus: self.track_focus.clone(),
                 },
                 window,
                 cx,

@@ -195,6 +195,7 @@ pub fn build_day_timeline(
 
     let mut timeline = DayTimeline {
         date,
+        now,
         blocks,
         total_focus_millis,
         buckets: Vec::new(),
@@ -297,6 +298,7 @@ pub fn compute_hourly_buckets(timeline: &DayTimeline, now: DateTime<Utc>) -> Vec
                 millis,
                 is_gap: block.is_gap,
                 start_offset,
+                block_start_ms: block.start.timestamp_millis(),
             });
             buckets[h].total_millis += millis;
         }

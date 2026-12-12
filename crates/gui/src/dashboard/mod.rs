@@ -6,12 +6,14 @@
 
 pub mod data;
 mod domain;
+mod selection;
 mod timeline;
 mod ui;
 mod viewmodel;
 
 pub use data::*;
 pub use domain::*;
+pub use selection::*;
 pub use timeline::*;
 pub use ui::*;
 pub use viewmodel::*;

@@ -27,10 +27,13 @@ use crate::components::{
 use crate::theme;
 
 use super::domain::DashboardViewModel;
+use super::selection::IntervalSelection;
 use super::viewmodel::compute_kpis;
 
 /// Rendered dashboard view — stateless props for one render pass,
 /// constructed by `DashboardScreen` (the owning entity) per render.
+/// Timeline pointer/key events reach the screen through `screen`
+/// (a weak handle), upgraded and mutated only inside the handlers.
 pub struct DashboardView {
     pub vm: Arc<DashboardViewModel>,
     pub apps_list: Entity<ListState<DashAppsDelegate>>,
@@ -39,6 +42,10 @@ pub struct DashboardView {
     pub pie_app_view: Entity<PieChartView>,
     pub pie_category_view: Entity<PieChartView>,
     pub pie_domain_view: Entity<PieChartView>,
+    pub screen: WeakEntity<crate::dashboard::DashboardScreen>,
+    pub selection: IntervalSelection,
+    pub track_bounds: charts::TrackBoundsCell,
+    pub track_focus: FocusHandle,
 }
 
 impl RenderOnce for DashboardView {
@@ -96,9 +103,44 @@ impl RenderOnce for DashboardView {
                     Card {
                         title: Some("Day Timeline".into()),
                         children: vec![if let Some(tl) = &self.vm.day_timeline {
+                            // Timeline events are events, not render:
+                            // upgrade the weak screen handle and mutate
+                            // the owning entity inside each handler.
+                            let hover_screen = self.screen.clone();
+                            let on_hover: BlockKeyHandler = Arc::new(move |key, app| {
+                                if let Some(screen) = hover_screen.upgrade() {
+                                    screen.update(app, |screen, cx| {
+                                        screen.set_timeline_preview(key, cx)
+                                    });
+                                }
+                            });
+                            let press_screen = self.screen.clone();
+                            let on_press: BlockKeyHandler = Arc::new(move |key, app| {
+                                if let Some(screen) = press_screen.upgrade() {
+                                    screen.update(app, |screen, cx| {
+                                        screen.press_timeline_block(key, cx)
+                                    });
+                                }
+                            });
+                            let escape_screen = self.screen.clone();
+                            let on_escape: Arc<dyn Fn(&mut App)> = Arc::new(move |app| {
+                                if let Some(screen) = escape_screen.upgrade() {
+                                    screen.update(app, |screen, cx| screen.clear_timeline_pin(cx));
+                                }
+                            });
                             RenderOnce::render(
                                 DayTimelineChart {
                                     timeline: tl.clone(),
+                                    active: self.selection.active().cloned(),
+                                    interaction: TimelineTrackInteraction {
+                                        element_id: format!("timeline-track-dashboard-{}", tl.date)
+                                            .into(),
+                                        bounds: self.track_bounds.clone(),
+                                        focus_handle: self.track_focus.clone(),
+                                        on_hover,
+                                        on_press,
+                                        on_escape,
+                                    },
                                 },
                                 window,
                                 cx,

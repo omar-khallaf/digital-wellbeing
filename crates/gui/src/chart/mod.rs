@@ -170,6 +170,32 @@ pub struct PieChartPanel {
     /// slice strings (render re-runs on every notify, e.g. pie hover).
     pub slices: Vec<Arc<Slice>>,
     pub show_legend: bool,
+    /// App to emphasize (its slice at full opacity, all others dimmed);
+    /// `None` renders every slice at its base color. Only ever set (by
+    /// the owning screen) to a named slice's app — see
+    /// [`resolve_pie_emphasis`].
+    pub emphasized_app_class: Option<String>,
+}
+
+/// Resolve which app a pie should emphasize: the active app only when a
+/// named (non-"Other") slice carries it. An app folded into "Other" —
+/// or no active app — emphasizes nothing.
+pub fn resolve_pie_emphasis(slices: &[Arc<Slice>], active_app: Option<&str>) -> Option<String> {
+    let app = active_app?;
+    slices
+        .iter()
+        .find(|s| !s.other && s.app_class == app)
+        .map(|s| s.app_class.clone())
+}
+
+/// Slice paint alpha under pie emphasis: emphasized slice full opacity,
+/// every other slice dimmed; no emphasis → base alpha.
+fn emphasized_alpha(slice: &Slice, emphasized: Option<&str>) -> f32 {
+    match emphasized {
+        None => 1.0,
+        Some(app) if !slice.other && slice.app_class == app => 1.0,
+        Some(_) => 0.25,
+    }
 }
 
 impl PieChartPanel {
@@ -186,15 +212,19 @@ impl PieChartPanel {
     /// else the hex parsed once at build time when the slice carries a
     /// valid one, otherwise the kit chart palette by slice index. No
     /// string parsing happens here.
-    fn slice_colors(cx: &App, slices: &[Arc<Slice>]) -> Vec<Hsla> {
+    fn slice_colors(cx: &App, slices: &[Arc<Slice>], emphasized: Option<&str>) -> Vec<Hsla> {
         slices
             .iter()
             .enumerate()
             .map(|(i, s)| {
-                if s.other {
+                let base = if s.other {
                     theme::text_muted(cx)
                 } else {
                     s.color_hsla.unwrap_or_else(|| theme::chart_color(cx, i))
+                };
+                Hsla {
+                    a: base.a * emphasized_alpha(s, emphasized),
+                    ..base
                 }
             })
             .collect()
@@ -217,7 +247,7 @@ impl RenderOnce for PieChartPanel {
                 .into_any_element();
         }
 
-        let colors = Self::slice_colors(cx, &self.slices);
+        let colors = Self::slice_colors(cx, &self.slices, self.emphasized_app_class.as_deref());
         // Datum carries its resolved color so the kit color closure is
         // O(1) per slice instead of a linear ptr_eq search (was O(n²)
         // over unbounded slice counts).
@@ -296,6 +326,9 @@ impl RenderOnce for PieChartPanel {
 pub struct PieChartView {
     pub id: &'static str,
     pub slices: Vec<Arc<Slice>>,
+    /// See [`PieChartPanel::emphasized_app_class`]; pushed by the owning
+    /// screen when its timeline selection changes.
+    pub emphasized_app_class: Option<String>,
 }
 
 impl Render for PieChartView {
@@ -304,6 +337,7 @@ impl Render for PieChartView {
             id: self.id,
             slices: self.slices.clone(),
             show_legend: true,
+            emphasized_app_class: self.emphasized_app_class.clone(),
         }
         .render(window, cx)
     }
@@ -328,5 +362,55 @@ impl RenderOnce for EmptyState {
                     .child(self.message),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn slice(app_class: &str, other: bool) -> Arc<Slice> {
+        Arc::new(Slice {
+            app_class: app_class.to_string(),
+            display_name: app_class.to_string(),
+            color_hsla: None,
+            percentage: 10.0,
+            other,
+        })
+    }
+
+    // Given named slices plus an aggregated "Other"
+    // When the active app has a named slice
+    // Then that app is emphasized; when it was folded into "Other"
+    // (or nothing is active) nothing is emphasized.
+    #[test]
+    fn pie_emphasis_requires_a_named_slice() {
+        let slices = vec![
+            slice("app.a", false),
+            slice("app.b", false),
+            slice("Other", true),
+        ];
+        assert_eq!(
+            resolve_pie_emphasis(&slices, Some("app.b")),
+            Some("app.b".to_string())
+        );
+        assert_eq!(resolve_pie_emphasis(&slices, Some("app.folded")), None);
+        assert_eq!(resolve_pie_emphasis(&slices, Some("Other")), None);
+        assert_eq!(resolve_pie_emphasis(&slices, None), None);
+    }
+
+    // Given an emphasized app
+    // When slice alphas are derived
+    // Then the emphasized slice is full opacity and every other slice
+    // (including "Other") is dimmed; with no emphasis all are full.
+    #[test]
+    fn pie_emphasis_dims_all_other_slices() {
+        let emphasized = slice("app.a", false);
+        let other_named = slice("app.b", false);
+        let other = slice("Other", true);
+        assert_eq!(emphasized_alpha(&emphasized, Some("app.a")), 1.0);
+        assert_eq!(emphasized_alpha(&other_named, Some("app.a")), 0.25);
+        assert_eq!(emphasized_alpha(&other, Some("app.a")), 0.25);
+        assert_eq!(emphasized_alpha(&other_named, None), 1.0);
     }
 }

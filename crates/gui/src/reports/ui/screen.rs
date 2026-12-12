@@ -27,6 +27,8 @@ use crate::components::{
     AppEntryView, DomainEntryView, LoadingState, RepAppsDelegate, RepDomainsDelegate,
     RepTitlesDelegate, TitleEntryView,
 };
+use crate::dashboard::{BlockKey, IntervalSelection};
+use crate::dashboard::{TrackBoundsCell, new_track_bounds_cell};
 use crate::vm_change::arc_payload_changed;
 
 use super::super::domain::{DailyBar, ReportsViewModel};
@@ -51,6 +53,17 @@ pub struct ReportsScreen {
     /// Manual-refresh trigger for the reports flow task; retained so
     /// range changes and tab activation can nudge a refetch.
     reports_refresh_tx: broadcast::Sender<()>,
+    /// Day-timeline hover/pin selection for the stacked rows (one
+    /// active key at a time; highlight/popup scope to its own day).
+    selection: IntervalSelection,
+    /// Per-day last painted track bounds for pointer hit-testing.
+    /// Rebuilt on sync, retaining cells for days that stay in scope.
+    track_bounds: std::collections::HashMap<chrono::NaiveDate, TrackBoundsCell>,
+    /// Per-day track focus handles (Escape clears the pin).
+    track_focus: std::collections::HashMap<chrono::NaiveDate, FocusHandle>,
+    /// Focus fallback for a row whose day has no handle yet (rows only
+    /// render after a sync, which populates `track_focus`).
+    track_focus_fallback: FocusHandle,
     /// Stored receiver task: dropping the screen cancels it.
     _vm_task: Task<()>,
 }
@@ -109,6 +122,10 @@ impl ReportsScreen {
             pending_range: None,
             selected_range,
             reports_refresh_tx,
+            selection: IntervalSelection::default(),
+            track_bounds: std::collections::HashMap::new(),
+            track_focus: std::collections::HashMap::new(),
+            track_focus_fallback: cx.focus_handle(),
             _vm_task,
         }
     }
@@ -174,8 +191,47 @@ impl ReportsScreen {
             return;
         }
         self.vm = vm;
+        // Live re-match against the republished day timelines: slots
+        // whose block vanished (or whose day left the range) clear.
+        let scope: Vec<&crate::dashboard::DayTimeline> = self
+            .vm
+            .as_ref()
+            .map(|vm| vm.day_timelines.iter().map(|tl| tl.as_ref()).collect())
+            .unwrap_or_default();
+        self.selection.refresh(&scope);
         self.sync_reports(cx);
         cx.notify();
+    }
+
+    /// Timeline hover event (outside render): preview the resolved
+    /// block, or end the preview over a gap / on leave.
+    pub(crate) fn set_timeline_preview(
+        &mut self,
+        key: Option<BlockKey>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.selection.set_preview(key) {
+            cx.notify();
+        }
+    }
+
+    /// Timeline press event (outside render): pin the resolved block
+    /// (re-click pinned or gap press clears; another block moves it).
+    pub(crate) fn press_timeline_block(
+        &mut self,
+        key: Option<BlockKey>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.selection.click(key) {
+            cx.notify();
+        }
+    }
+
+    /// Escape on a focused track: clear the pin.
+    pub(crate) fn clear_timeline_pin(&mut self, cx: &mut Context<'_, Self>) {
+        if self.selection.clear_pinned() {
+            cx.notify();
+        }
     }
 
     /// Push reports VM lists/bar data into their delegates/chart entity.
@@ -237,6 +293,21 @@ impl ReportsScreen {
             state.data = data;
             cx.notify();
         });
+
+        // Per-day track interaction state: retain cells/handles for
+        // days staying in scope (painted bounds survive a refresh),
+        // drop departed days, create fresh state for new days.
+        let dates: Vec<chrono::NaiveDate> = vm.day_timelines.iter().map(|tl| tl.date).collect();
+        self.track_bounds.retain(|date, _| dates.contains(date));
+        self.track_focus.retain(|date, _| dates.contains(date));
+        for date in dates {
+            self.track_bounds
+                .entry(date)
+                .or_insert_with(new_track_bounds_cell);
+            self.track_focus
+                .entry(date)
+                .or_insert_with(|| cx.focus_handle());
+        }
     }
 }
 
@@ -271,6 +342,10 @@ impl Render for ReportsScreen {
                     show_custom: self.show_custom_range,
                     apply_enabled: self.pending_range.is_some(),
                     screen: cx.weak_entity(),
+                    selection: self.selection.clone(),
+                    track_bounds: self.track_bounds.clone(),
+                    track_focus: self.track_focus.clone(),
+                    track_focus_fallback: self.track_focus_fallback.clone(),
                 },
                 window,
                 cx,

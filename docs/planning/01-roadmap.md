@@ -455,13 +455,24 @@ and cross-chart drill-down.
   - Reports multi-day view: one row per day in the selected date range,
     scrollable. Adaptive granularity (per-day for 7d, per-week for 30d,
     per-month for 90d).
-- [ ] **Clickable intervals (cross-chart highlighting):** clicking an interval
-      in the timeline:
-  - Highlights all intervals that fall within the same time span (same bar in
-    the row).
-  - Highlights the corresponding app section in the per-app pie chart (usage
-    that occurred during the selected interval).
-  - Shared `SelectedInterval` state between timeline and chart components.
+- [x] **Clickable intervals:** hover/click-handling on the day timeline
+      (Dashboard `DayTimelineChart` and Reports `DayTimelineRow`, shared
+      behaviour with per-screen selection state):
+  - Hover previews an interval: popup card above the segment
+    (whole-block start–end + duration, `ongoing` for an open block,
+    per-day aggregate line: same-app total that day + focused-times
+    count over the highlighted blocks) and highlights every same-app
+    segment that day at full opacity (other apps dimmed). Gaps are
+    inert (small snap tolerance, nearest segment wins).
+  - Click pins the interval (highlight + popup + app-pie emphasis
+    persist after the pointer leaves); hovering another interval
+    previews over the pin and leaving reverts to it. Clear by
+    re-clicking, clicking a gap, Esc, or clicking another interval;
+    selection re-matches on data refresh and clears when its block
+    disappears.
+  - Dashboard app pie emphasizes the hovered/pinned app's slice (no
+    emphasis when the app falls into "Other"); category/domain pies
+    unchanged.
 - [ ] **Cross-filter sync:** clicking a pie slice filters the timeline to show
       only intervals for that app/category. Clicking a timeline interval
       highlights the relevant pie slices. Bidirectional.
