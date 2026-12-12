@@ -101,8 +101,6 @@ class DbusThread {
 
     // ── Static C callbacks ──
     static auto onCompositorEvent(sd_event_source *src, int fd, uint32_t revents, void *userdata) -> int;
-    static auto onPingTimer(sd_event_source *src, uint64_t usec, void *userdata) -> int;
-    static auto onPingPluginReply(sd_bus_message *msg, void *userdata, sd_bus_error *ret_error) -> int;
     static auto onRegisterReply(sd_bus_message *msg, void *userdata, sd_bus_error *ret_error) -> int;
     static auto onGetBlockedAppsReply(sd_bus_message *msg, void *userdata, sd_bus_error *ret_error) -> int;
     static auto onAppBlocked(sd_bus_message *msg, void *userdata, sd_bus_error *ret_error) -> int;
@@ -165,7 +163,6 @@ class DbusThread {
 
     UniqueEv m_event;               ///< Event loop (RAII).
     UniqueSrc m_compositorEventSrc; ///< Compositor eventfd source (RAII).
-    UniqueSrc m_pingTimerSrc;       ///< PingPlugin liveness timer source (RAII).
 
     /// NameOwnerChanged per-bus contexts (RAII members, no heap allocation).
     NameOwnerCtx m_sysNameOwnerCtx;

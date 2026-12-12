@@ -24,11 +24,6 @@ using wellbeing::logInfo;
 
 namespace wellbeing {
 
-/// PingPlugin liveness cadence: once a minute, mirroring the bridge's
-/// PingBridge interval. The reply is the wedge signal — see onPingPluginReply.
-constexpr uint64_t PING_INTERVAL_USEC = 60'000'000;
-constexpr auto PING_PLUGIN_METHOD = "PingPlugin";
-
 // ═════════════════════════════════════════════════════════════════════════════
 // Helpers
 // ═════════════════════════════════════════════════════════════════════════════
@@ -77,57 +72,6 @@ auto DbusThread::onCompositorEvent(sd_event_source * /*unused*/, int fd, uint32_
     eventfd_t val = 0;
     eventfd_read(fd, &val);
     self->drainCompositorMessages();
-    return 0;
-}
-
-auto DbusThread::onPingTimer(sd_event_source *src, uint64_t /*usec*/, void *userdata) -> int {
-    auto *self = static_cast<DbusThread *>(userdata);
-
-    // Re-arm first: later ticks must survive a gated or failed ping. The
-    // source is one-shot by default, so update its time and re-enable it
-    // for the next iteration (per sd_event_add_time repetitive-timer docs).
-    int r = sd_event_source_set_time_relative(src, PING_INTERVAL_USEC);
-    if (r < 0) {
-        logErr("PingPlugin timer: reschedule failed");
-        return 0;
-    }
-    r = sd_event_source_set_enabled(src, SD_EVENT_ON);
-    if (r < 0) {
-        logErr("PingPlugin timer: re-enable failed");
-        return 0;
-    }
-
-    if (!self->m_registered || self->m_daemonBus == nullptr || !self->m_daemonOwner) {
-        return 0;
-    }
-    r = sd_bus_call_method_async(self->m_daemonBus, nullptr, DAEMON_INTERFACE, DAEMON_OBJECT_PATH, DAEMON_INTERFACE,
-                                 PING_PLUGIN_METHOD, &DbusThread::onPingPluginReply, self, nullptr);
-    if (r < 0) {
-        logErr("PingPlugin: async call failed");
-    }
-    return 0;
-}
-
-auto DbusThread::onPingPluginReply(sd_bus_message *msg, void *userdata, sd_bus_error *error) -> int {
-    auto *self = static_cast<DbusThread *>(userdata);
-    if ((error != nullptr && sd_bus_error_is_set(error) != 0) || msg == nullptr ||
-        sd_bus_message_is_method_error(msg, nullptr) != 0) {
-        // Transport/method error: log only — the NameOwnerChanged watcher
-        // owns daemon-loss handling.
-        logErr("PingPlugin: call failed");
-        return 0;
-    }
-    int registered = 0;
-    int r = sd_bus_message_read(msg, "b", &registered);
-    if (r < 0) {
-        logErr("PingPlugin: reply read failed");
-        return 0;
-    }
-    if (registered == 0) {
-        logInfo("PingPlugin: daemon reports unregistered — re-registering");
-        self->m_registered = false;
-        self->setupDaemonProxy();
-    }
     return 0;
 }
 
@@ -571,20 +515,6 @@ void DbusThread::run() {
         }
     }
 
-    // PingPlugin liveness timer — self-heals a registration the daemon
-    // dropped without an owner change (the watcher cannot see that wedge).
-    // The tick itself is gated on registration in onPingTimer.
-    {
-        sd_event_source *srcRaw = nullptr;
-        r = sd_event_add_time_relative(m_event.get(), &srcRaw, CLOCK_MONOTONIC, PING_INTERVAL_USEC, 0,
-                                       &DbusThread::onPingTimer, this);
-        if (r < 0) {
-            logErr("DbusThread: failed to add PingPlugin timer");
-        } else {
-            m_pingTimerSrc.reset(srcRaw);
-        }
-    }
-
     // ── Bus-affine subscriptions (set up immediately) ──
     //
     // logind lives on the system bus; GNOME ScreenSaver on the session bus.
@@ -629,7 +559,6 @@ void DbusThread::run() {
 
     // RAII unique_ptrs handle _unref automatically.
     m_compositorEventSrc.reset();
-    m_pingTimerSrc.reset();
     m_event.reset();
     m_sysBus.reset();
     m_sessBus.reset();
