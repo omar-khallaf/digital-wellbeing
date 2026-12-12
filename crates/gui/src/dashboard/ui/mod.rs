@@ -21,7 +21,8 @@ use gpui_component::{h_flex, v_flex};
 
 use crate::chart::{EmptyState, PieChartView};
 use crate::components::{
-    self as cmp, Card, DashAppsDelegate, DashTitlesDelegate, StatCard, format_duration,
+    self as cmp, Card, DashAppsDelegate, DashDomainsDelegate, DashTitlesDelegate, StatCard,
+    format_duration,
 };
 use crate::theme;
 
@@ -34,8 +35,10 @@ pub struct DashboardView {
     pub vm: Arc<DashboardViewModel>,
     pub apps_list: Entity<ListState<DashAppsDelegate>>,
     pub titles_list: Entity<ListState<DashTitlesDelegate>>,
+    pub domains_list: Entity<ListState<DashDomainsDelegate>>,
     pub pie_app_view: Entity<PieChartView>,
     pub pie_category_view: Entity<PieChartView>,
+    pub pie_domain_view: Entity<PieChartView>,
 }
 
 impl RenderOnce for DashboardView {
@@ -141,6 +144,17 @@ impl RenderOnce for DashboardView {
                             cx,
                         )
                         .into_any_element(),
+                    )
+                    .child(
+                        RenderOnce::render(
+                            Card {
+                                title: Some("By Domain".into()),
+                                children: vec![self.pie_domain_view.clone().into_any_element()],
+                            },
+                            window,
+                            cx,
+                        )
+                        .into_any_element(),
                     ),
             )
             .child(
@@ -182,6 +196,30 @@ impl RenderOnce for DashboardView {
                                         self.titles_list.read(cx).scroll_handle(),
                                     )
                                     .id("dash-titles-scroll-mask"),
+                                )
+                                .into_any_element(),
+                        ],
+                    },
+                    window,
+                    cx,
+                )
+                .into_any_element(),
+            )
+            .child(
+                RenderOnce::render(
+                    Card {
+                        title: Some("Top Domains".into()),
+                        children: vec![
+                            div()
+                                .relative()
+                                .h(px(280.0))
+                                .child(cmp::List::new(&self.domains_list))
+                                .child(
+                                    ScrollableMask::new(
+                                        Axis::Vertical,
+                                        self.domains_list.read(cx).scroll_handle(),
+                                    )
+                                    .id("dash-domains-scroll-mask"),
                                 )
                                 .into_any_element(),
                         ],

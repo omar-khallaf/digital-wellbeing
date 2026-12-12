@@ -12,11 +12,12 @@ use std::collections::HashMap;
 use chrono::{DateTime, Utc};
 use wellbeing_core::{
     AppCategoryRow, AppUsageSummary, BlockedAppEntry, BlockedDomainEntry, Category,
-    CategoryUsageSummary, DateRange, TitleUsageSummary,
+    CategoryUsageSummary, DateRange, DomainUsageSummary, TitleUsageSummary,
 };
 
 use super::domain::{
-    AppListEntry, BlockCardInfo, DashboardViewModel, DomainBlockCardInfo, Kpis, TitleListEntry,
+    AppListEntry, BlockCardInfo, DashboardViewModel, DomainBlockCardInfo, DomainListEntry, Kpis,
+    TitleListEntry,
 };
 use crate::chart::Slice;
 use crate::dashboard::timeline::build_day_timeline;
@@ -53,10 +54,15 @@ impl DashboardViewModel {
             .into_iter()
             .map(std::sync::Arc::new)
             .collect();
+        self.pie_domain = build_domain_slices(&data.domain_summary)
+            .into_iter()
+            .map(std::sync::Arc::new)
+            .collect();
         // Top apps/titles use pre-aggregated, pre-sorted data from daemon
         self.top_apps =
             build_top_apps_from_summary(&data.app_summary, &data.app_categories, &data.blocked);
         self.top_titles = build_top_titles_from_summary(&data.title_summary);
+        self.top_domains = build_top_domains_from_summary(&data.domain_summary);
         self.block_cards = build_block_cards(&data.blocked, &app_names);
         self.domain_block_cards = build_domain_block_cards(&data.blocked_domains);
         self.bridge_connected = data.bridge_connected;
@@ -97,8 +103,10 @@ impl DashboardViewModel {
     fn clear_derived(&mut self) {
         self.pie_app.clear();
         self.pie_category.clear();
+        self.pie_domain.clear();
         self.top_apps.clear();
         self.top_titles.clear();
+        self.top_domains.clear();
         self.block_cards.clear();
         self.domain_block_cards.clear();
         self.bridge_connected = false;
@@ -254,6 +262,38 @@ fn build_category_slices(
     cap_slices(slices)
 }
 
+fn build_domain_slices(domain_summary: &[DomainUsageSummary]) -> Vec<Slice> {
+    if domain_summary.is_empty() {
+        return Vec::new();
+    }
+
+    let total: f64 = domain_summary.iter().map(|s| s.total_millis as f64).sum();
+    if total <= 0.0 {
+        return Vec::new();
+    }
+
+    let mut slices: Vec<Slice> = domain_summary
+        .iter()
+        .map(|s| {
+            let domain = s.domain.to_string();
+            Slice {
+                percentage: (s.total_millis as f64 / total) * 100.0,
+                app_class: domain.clone(),
+                display_name: domain,
+                color_hsla: None,
+                other: false,
+            }
+        })
+        .collect();
+
+    slices.sort_by(|a, b| {
+        b.percentage
+            .partial_cmp(&a.percentage)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    cap_slices(slices)
+}
+
 /// Build top-10 apps from pre-aggregated, pre-sorted daemon data.
 ///
 /// `app_summary` is already grouped and sorted by total_millis DESC in SQL
@@ -341,6 +381,33 @@ fn build_top_titles_from_summary(title_summary: &[TitleUsageSummary]) -> Vec<Tit
         .collect()
 }
 
+/// Build top-10 domains from pre-aggregated, pre-sorted daemon data.
+///
+/// `domain_summary` is already grouped and sorted by total_millis DESC in SQL.
+fn build_top_domains_from_summary(domain_summary: &[DomainUsageSummary]) -> Vec<DomainListEntry> {
+    if domain_summary.is_empty() {
+        return Vec::new();
+    }
+
+    let grand_total: f64 = domain_summary.iter().map(|d| d.total_millis).sum::<i64>() as f64;
+    if grand_total <= 0.0 {
+        return Vec::new();
+    }
+
+    // Data is already sorted by SQL, rank on iteration.
+    domain_summary
+        .iter()
+        .take(10) // LIMIT 10
+        .enumerate()
+        .map(|(i, s)| DomainListEntry {
+            rank: i + 1,
+            domain: s.domain.to_string(),
+            total_millis: s.total_millis,
+            percentage: (s.total_millis as f64 / grand_total) * 100.0,
+        })
+        .collect()
+}
+
 /// Compute the KPI summary for the stat row.
 pub fn compute_kpis(vm: &DashboardViewModel) -> Kpis {
     let total_millis: i64 = vm.top_apps.iter().map(|a| a.total_millis).sum();
@@ -358,7 +425,7 @@ pub fn compute_kpis(vm: &DashboardViewModel) -> Kpis {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wellbeing_core::{BlockReason, DomainPattern, PolicyId};
+    use wellbeing_core::{BlockReason, DomainPattern, DomainUsageSummary, PolicyId};
 
     // Given blocked-domain entries from the daemon
     // When build_domain_block_cards maps them
@@ -424,5 +491,96 @@ mod tests {
         assert_eq!(slices.len(), 3);
         assert!(slices.iter().all(|s| !s.other));
         assert_eq!(slices[0].display_name, "alpha");
+    }
+
+    fn domain_summary(total_millis: i64, host: &str) -> DomainUsageSummary {
+        DomainUsageSummary {
+            domain: DomainPattern::new(host).expect("valid domain"),
+            total_millis,
+        }
+    }
+
+    // Given more distinct domains than the pie cap
+    // When domain slices are built
+    // Then only the top 8 appear plus one aggregated "Other" slice, the
+    // domain string is both app_class and display_name, and percentages
+    // (of the domain grand total) still sum to ~100.
+    #[test]
+    fn domain_slices_cap_at_top_eight_plus_other() {
+        let summary: Vec<DomainUsageSummary> = (0..10)
+            .map(|i| domain_summary(100 - i * 5, &format!("host{i}.com")))
+            .collect();
+
+        let slices = build_domain_slices(&summary);
+
+        assert_eq!(slices.len(), 9);
+        assert_eq!(slices[0].app_class, "host0.com");
+        assert_eq!(slices[0].display_name, "host0.com");
+        assert_eq!(slices[8].display_name, "Other");
+        assert!(slices[8].other);
+        let total: f64 = slices.iter().map(|s| s.percentage).sum();
+        assert!((total - 100.0).abs() < 0.001, "percentages sum to {total}");
+        // Tail (60 + 55 of 775 total) aggregates into Other.
+        let expected_other = (60.0 + 55.0) / 775.0 * 100.0;
+        assert!((slices[8].percentage - expected_other).abs() < 0.001);
+    }
+
+    // Given fewer domains than the pie cap
+    // When domain slices are built
+    // Then slices pass through unchanged (no synthetic Other slice) and
+    // percentages are of the domain total (300 of 600 = 50%).
+    #[test]
+    fn domain_slices_under_cap_unchanged() {
+        let summary = vec![
+            domain_summary(300, "youtube.com"),
+            domain_summary(200, "github.com"),
+            domain_summary(100, "example.com"),
+        ];
+
+        let slices = build_domain_slices(&summary);
+
+        assert_eq!(slices.len(), 3);
+        assert!(slices.iter().all(|s| !s.other));
+        assert_eq!(slices[0].display_name, "youtube.com");
+        assert!((slices[0].percentage - 50.0).abs() < 0.001);
+    }
+
+    // Given more domains than the list cap, pre-sorted by total_millis DESC
+    // When the top-domains list is built
+    // Then it is truncated to 10 with ranks 1..=10, and percentages use
+    // the domain grand total (all 12 rows: 7800 millis), not the top-10 sum.
+    #[test]
+    fn top_domains_truncated_to_ten_with_ranks_and_percentages_of_domain_total() {
+        let summary: Vec<DomainUsageSummary> = (0..12)
+            .map(|i| domain_summary(1200 - i * 100, &format!("host{i}.com")))
+            .collect();
+
+        let entries = build_top_domains_from_summary(&summary);
+
+        assert_eq!(entries.len(), 10);
+        assert_eq!(
+            entries.iter().map(|e| e.rank).collect::<Vec<_>>(),
+            (1..=10).collect::<Vec<_>>()
+        );
+        assert_eq!(entries[0].domain, "host0.com");
+        assert_eq!(entries[9].domain, "host9.com");
+        assert_eq!(entries[0].total_millis, 1200);
+        let expected_first = 1200.0 / 7800.0 * 100.0;
+        assert!((entries[0].percentage - expected_first).abs() < 0.001);
+        let expected_tenth = 300.0 / 7800.0 * 100.0;
+        assert!((entries[9].percentage - expected_tenth).abs() < 0.001);
+    }
+
+    // Given an empty summary, and separately a zero-total summary
+    // When domain slices and the top-domains list are built
+    // Then both are empty.
+    #[test]
+    fn domain_builders_empty_or_zero_summary_return_empty() {
+        assert!(build_domain_slices(&[]).is_empty());
+        assert!(build_top_domains_from_summary(&[]).is_empty());
+
+        let zero = vec![domain_summary(0, "zero.com")];
+        assert!(build_domain_slices(&zero).is_empty());
+        assert!(build_top_domains_from_summary(&zero).is_empty());
     }
 }

@@ -1,6 +1,6 @@
 //! `DashboardScreen` entity — owns everything dashboard: the latest
-//! [`DashboardViewModel`], both `List` state entities, both pie-chart
-//! entities, and the watch-receiver task that feeds them.
+//! [`DashboardViewModel`], all three `List` state entities, all three
+//! pie-chart entities, and the watch-receiver task that feeds them.
 //!
 //! Created once at window setup; VM publishes update this entity only
 //! (`apply_vm` + its own `cx.notify()`), so dashboard traffic never
@@ -15,7 +15,8 @@ use tokio::sync::watch;
 
 use crate::chart::PieChartView;
 use crate::components::{
-    AppBadge, AppEntryView, DashAppsDelegate, DashTitlesDelegate, LoadingState, TitleEntryView,
+    AppBadge, AppEntryView, DashAppsDelegate, DashDomainsDelegate, DashTitlesDelegate,
+    DomainEntryView, LoadingState, TitleEntryView,
 };
 use crate::theme::{color_from_str, danger, parse_hex};
 use crate::vm_change::arc_payload_changed;
@@ -27,8 +28,10 @@ pub struct DashboardScreen {
     vm: Option<Arc<DashboardViewModel>>,
     apps_list: Entity<ListState<DashAppsDelegate>>,
     titles_list: Entity<ListState<DashTitlesDelegate>>,
+    domains_list: Entity<ListState<DashDomainsDelegate>>,
     pie_app_view: Entity<PieChartView>,
     pie_category_view: Entity<PieChartView>,
+    pie_domain_view: Entity<PieChartView>,
     /// Stored receiver task: dropping the screen cancels it.
     _vm_task: Task<()>,
 }
@@ -43,12 +46,18 @@ impl DashboardScreen {
             cx.new(|cx| ListState::new(DashAppsDelegate::new(Arc::new(Vec::new())), window, cx));
         let titles_list =
             cx.new(|cx| ListState::new(DashTitlesDelegate::new(Arc::new(Vec::new())), window, cx));
+        let domains_list =
+            cx.new(|cx| ListState::new(DashDomainsDelegate::new(Arc::new(Vec::new())), window, cx));
         let pie_app_view = cx.new(|_| PieChartView {
             id: "pie-by-app",
             slices: Vec::new(),
         });
         let pie_category_view = cx.new(|_| PieChartView {
             id: "pie-by-category",
+            slices: Vec::new(),
+        });
+        let pie_domain_view = cx.new(|_| PieChartView {
+            id: "pie-by-domain",
             slices: Vec::new(),
         });
 
@@ -67,8 +76,10 @@ impl DashboardScreen {
             vm: None,
             apps_list,
             titles_list,
+            domains_list,
             pie_app_view,
             pie_category_view,
+            pie_domain_view,
             _vm_task,
         }
     }
@@ -150,6 +161,21 @@ impl DashboardScreen {
             state.delegate_mut().items = entries;
         });
 
+        let entries: Arc<Vec<DomainEntryView>> = Arc::new(
+            vm.top_domains
+                .iter()
+                .map(|e| DomainEntryView {
+                    rank: e.rank,
+                    domain: e.domain.clone(),
+                    total_millis: e.total_millis,
+                    percentage: e.percentage,
+                })
+                .collect(),
+        );
+        self.domains_list.update(cx, |state, _| {
+            state.delegate_mut().items = entries;
+        });
+
         // Push pie data into the chart entities; each notifies only
         // its own subtree (kit hover repaints then stay chart-local).
         let slices = vm.pie_app.clone();
@@ -159,6 +185,11 @@ impl DashboardScreen {
         });
         let slices = vm.pie_category.clone();
         self.pie_category_view.update(cx, |state, cx| {
+            state.slices = slices;
+            cx.notify();
+        });
+        let slices = vm.pie_domain.clone();
+        self.pie_domain_view.update(cx, |state, cx| {
             state.slices = slices;
             cx.notify();
         });
@@ -173,8 +204,10 @@ impl Render for DashboardScreen {
                     vm: vm.clone(),
                     apps_list: self.apps_list.clone(),
                     titles_list: self.titles_list.clone(),
+                    domains_list: self.domains_list.clone(),
                     pie_app_view: self.pie_app_view.clone(),
                     pie_category_view: self.pie_category_view.clone(),
+                    pie_domain_view: self.pie_domain_view.clone(),
                 },
                 window,
                 cx,

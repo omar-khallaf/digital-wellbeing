@@ -34,6 +34,14 @@ pub struct TitleListEntry {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct DomainListEntry {
+    pub rank: usize,
+    pub domain: String,
+    pub total_millis: i64,
+    pub percentage: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct BlockCardInfo {
     pub app_class: String,
     pub display_name: String,
@@ -83,6 +91,7 @@ pub struct DashboardViewModel {
     pub date_range: DateRange,
     pub pie_app: Vec<Arc<Slice>>,
     pub pie_category: Vec<Arc<Slice>>,
+    pub pie_domain: Vec<Arc<Slice>>,
     pub top_apps: Vec<AppListEntry>,
     pub block_cards: Vec<BlockCardInfo>,
     pub domain_block_cards: Vec<DomainBlockCardInfo>,
@@ -91,6 +100,7 @@ pub struct DashboardViewModel {
     /// Day-timeline focus blocks and gaps (optional, loaded on demand).
     pub day_timeline: Option<Arc<DayTimeline>>,
     pub top_titles: Vec<TitleListEntry>,
+    pub top_domains: Vec<DomainListEntry>,
 }
 
 impl Default for DashboardViewModel {
@@ -103,12 +113,14 @@ impl Default for DashboardViewModel {
             },
             pie_app: Vec::new(),
             pie_category: Vec::new(),
+            pie_domain: Vec::new(),
             top_apps: Vec::new(),
             block_cards: Vec::new(),
             domain_block_cards: Vec::new(),
             bridge_connected: false,
             day_timeline: None,
             top_titles: Vec::new(),
+            top_domains: Vec::new(),
         }
     }
 }

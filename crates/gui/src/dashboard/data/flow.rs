@@ -436,6 +436,7 @@ async fn do_usage_fetch(
     data.category_summary = usage.category_summary;
     data.app_summary = usage.app_summary;
     data.title_summary = usage.title_summary;
+    data.domain_summary = usage.domain_summary;
     vm.recompute_derived();
     let _ = tx.send(Some(Arc::new(vm.clone())));
     true
@@ -496,6 +497,7 @@ mod tests {
                 app_categories: Vec::new(),
                 app_summary: Vec::new(),
                 title_summary: Vec::new(),
+                domain_summary: Vec::new(),
             }),
             ..Default::default()
         }

@@ -182,7 +182,7 @@ impl DashboardRepo {
     /// degrades gracefully — the caller sees a partial-error log and can
     /// decide to retry on the next tick.
     ///
-    /// App/title/category summary fields arrive pre-sorted by total_millis DESC
+    /// App/title/domain/category summary fields arrive pre-sorted by total_millis DESC
     /// (GROUP BY + ORDER BY in SQL via the generated `total_millis`
     /// column) — no GUI-side sorting or aggregation needed.
     pub async fn fetch_all(
@@ -207,6 +207,7 @@ impl DashboardRepo {
             app_cats,
             app_sum,
             title_sum,
+            domain_sum,
         ) = tokio::join!(
             self.get_blocked_apps(),
             self.get_blocked_domains(),
@@ -218,6 +219,7 @@ impl DashboardRepo {
             self.get_app_categories_cached(),
             self.get_app_usage_summary(&start, &end),
             self.get_title_usage_summary(&start, &end),
+            self.get_domain_usage_range(&start, &end),
         );
 
         Ok(DashboardData {
@@ -258,6 +260,10 @@ impl DashboardRepo {
                 warn!("dashboard: get_title_usage_summary failed: {e}");
                 vec![]
             }),
+            domain_summary: domain_sum.unwrap_or_else(|e| {
+                warn!("dashboard: get_domain_usage_range failed: {e}");
+                vec![]
+            }),
         })
     }
 
@@ -267,7 +273,7 @@ impl DashboardRepo {
     /// handlers / cache — bridge transitions arrive via the
     /// `BridgeStatusChanged` signal (full fetches and the flow's
     /// subscription heal read the truth), so the per-minute tick
-    /// costs 5 calls instead of a full fetch and never races the
+    /// costs 6 calls instead of a full fetch and never races the
     /// signal patch with a second writer. Per-field degradation
     /// mirrors `fetch_all`.
     pub async fn fetch_usage(&self, range: DateRange) -> DashboardUsage {
@@ -276,12 +282,13 @@ impl DashboardRepo {
         let today = chrono::Utc::now().date_naive();
         let (day_start_ms, day_end_ms) = crate::dashboard::day_bounds_ms(today);
 
-        let (day_events, day_seed, cat_summary, app_sum, title_sum) = tokio::join!(
+        let (day_events, day_seed, cat_summary, app_sum, title_sum, domain_sum) = tokio::join!(
             self.get_day_events(day_start_ms, day_end_ms),
             self.get_pre_midnight_seed(day_start_ms),
             self.get_category_usage_summary(&start, &end),
             self.get_app_usage_summary(&start, &end),
             self.get_title_usage_summary(&start, &end),
+            self.get_domain_usage_range(&start, &end),
         );
 
         DashboardUsage {
@@ -303,6 +310,10 @@ impl DashboardRepo {
             }),
             title_summary: title_sum.unwrap_or_else(|e| {
                 warn!("dashboard: get_title_usage_summary failed: {e}");
+                vec![]
+            }),
+            domain_summary: domain_sum.unwrap_or_else(|e| {
+                warn!("dashboard: get_domain_usage_range failed: {e}");
                 vec![]
             }),
         }
@@ -329,6 +340,19 @@ impl DashboardRepo {
             .map_err(|_| anyhow::anyhow!("timeout: get_title_usage_summary"))?
             .map_err(Into::into)
     }
+
+    /// Fetch aggregated per-domain totals across a date range, sorted by total_millis DESC.
+    async fn get_domain_usage_range(
+        &self,
+        start: &str,
+        end: &str,
+    ) -> Result<Vec<DomainUsageSummary>> {
+        let proxy = self.proxy().await?;
+        timeout(DBUS_TIMEOUT, proxy.get_domain_usage_range(start, end))
+            .await
+            .map_err(|_| anyhow::anyhow!("timeout: get_domain_usage_range"))?
+            .map_err(Into::into)
+    }
 }
 
 /// Raw D-Bus response bundle for the dashboard screen.
@@ -350,6 +374,8 @@ pub struct DashboardData {
     pub app_summary: Vec<AppUsageSummary>,
     /// Pre-aggregated per-title totals, sorted by total_millis DESC from SQL.
     pub title_summary: Vec<TitleUsageSummary>,
+    /// Pre-aggregated per-domain totals, sorted by total_millis DESC from SQL.
+    pub domain_summary: Vec<DomainUsageSummary>,
 }
 
 /// Usage-only bundle for the targeted `UsageUpdated` patch (see
@@ -362,6 +388,7 @@ pub struct DashboardUsage {
     pub category_summary: Vec<CategoryUsageSummary>,
     pub app_summary: Vec<AppUsageSummary>,
     pub title_summary: Vec<TitleUsageSummary>,
+    pub domain_summary: Vec<DomainUsageSummary>,
 }
 
 #[cfg(test)]

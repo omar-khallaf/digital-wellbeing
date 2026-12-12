@@ -98,6 +98,50 @@ impl ListDelegate for DashTitlesDelegate {
     }
 }
 
+pub struct DashDomainsDelegate {
+    pub items: Arc<Vec<DomainEntryView>>,
+}
+
+impl DashDomainsDelegate {
+    pub fn new(items: Arc<Vec<DomainEntryView>>) -> Self {
+        Self { items }
+    }
+}
+
+impl ListDelegate for DashDomainsDelegate {
+    type Item = ListItem;
+
+    fn items_count(&self, _section: usize, _cx: &gpui::App) -> usize {
+        self.items.len()
+    }
+
+    fn render_item(
+        &mut self,
+        ix: IndexPath,
+        _window: &mut gpui::Window,
+        cx: &mut gpui::Context<'_, ListState<Self>>,
+    ) -> Option<Self::Item> {
+        let entry = self.items.get(ix.row)?;
+        Some(
+            ListItem::new(format!("dash-domain-{ix}")).child(
+                DomainEntryRow {
+                    entry: entry.clone(),
+                }
+                .render(_window, cx)
+                .into_any_element(),
+            ),
+        )
+    }
+
+    fn set_selected_index(
+        &mut self,
+        _ix: Option<IndexPath>,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<'_, ListState<Self>>,
+    ) {
+    }
+}
+
 pub struct RepAppsDelegate {
     pub items: Arc<Vec<AppEntryView>>,
 }
