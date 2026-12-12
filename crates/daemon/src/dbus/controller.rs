@@ -91,6 +91,31 @@ struct BridgeClient {
     cancel_forwarding: CancellationToken,
 }
 
+/// Classified reply to a noted `PingBridge` from a sender.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PingReply {
+    /// This sender is the registered bridge instance for its uid.
+    Matched,
+    /// This sender is not the registered instance, but a newer
+    /// bridge is registered for its uid (anti-flap: the wire reply
+    /// stays `true` so the stale sender cannot flap the live one).
+    ReplacementRegistered,
+    /// No bridge is registered for this sender's uid: the wire
+    /// reply is `false`, the bridge's wedge signal to re-register.
+    Unregistered,
+}
+
+impl PingReply {
+    /// Whether the wire reply is `true` (matched or a replacement
+    /// bridge is registered for the sender's uid).
+    pub fn is_registered(self) -> bool {
+        match self {
+            PingReply::Matched | PingReply::ReplacementRegistered => true,
+            PingReply::Unregistered => false,
+        }
+    }
+}
+
 /// Registry tracking domain-bridge clients, mirroring `PluginRegistry`.
 pub struct BridgeRegistry {
     clients: HashMap<PluginInstanceId, BridgeClient>,
@@ -154,6 +179,18 @@ impl BridgeRegistry {
         }
         client.last_ping_millis = ping_millis;
         Some(client.uid)
+    }
+
+    /// Note a `PingBridge` and classify its reply (see
+    /// [`PingReply`]). Liveness only, as above.
+    pub fn note_ping(&mut self, sender: &str, uid: Uid, ping_millis: i64) -> PingReply {
+        if self.note_ping_by_sender(sender, uid, ping_millis).is_some() {
+            return PingReply::Matched;
+        }
+        if self.contains_uid(&uid) {
+            return PingReply::ReplacementRegistered;
+        }
+        PingReply::Unregistered
     }
 
     /// Last recorded ping (wall-clock millis) for `uid`'s registered
@@ -589,6 +626,37 @@ mod tests {
             registry.last_ping_millis_for_uid(Uid(1000)),
             Some(111),
             "rejected pings must not move liveness"
+        );
+
+        // Given the same registry, When the ping reply is computed,
+        // Then a matched sender replies Matched and stamps liveness.
+        let reply = registry.note_ping(":1.42", Uid(1000), 333);
+        assert_eq!(reply, PingReply::Matched);
+        assert!(reply.is_registered());
+        assert_eq!(registry.last_ping_millis_for_uid(Uid(1000)), Some(333));
+
+        // Given an unknown sender whose uid has a registered
+        // (replacement) bridge, When the ping reply is computed,
+        // Then it replies ReplacementRegistered (wire true) without
+        // moving the stamp.
+        let reply = registry.note_ping(":1.99", Uid(1000), 444);
+        assert_eq!(reply, PingReply::ReplacementRegistered);
+        assert!(reply.is_registered());
+        assert_eq!(
+            registry.last_ping_millis_for_uid(Uid(1000)),
+            Some(333),
+            "replacement-uid reply must not stamp the unknown sender"
+        );
+
+        // Given an unknown sender whose uid has no registered
+        // bridge, When the ping reply is computed, Then it replies
+        // Unregistered (wire false, the wedge signal).
+        let reply = registry.note_ping(":1.99", Uid(1001), 444);
+        assert_eq!(reply, PingReply::Unregistered);
+        assert!(!reply.is_registered());
+        assert_eq!(
+            registry.note_ping(":1.42", Uid(1001), 444),
+            PingReply::Unregistered
         );
     }
 

@@ -217,6 +217,26 @@ async fn register_on(
     }
 }
 
+/// Re-register on the currently selected bus (ping-loop wedge
+/// self-heal): the daemon replied `false` to `PingBridge`, so the
+/// caller clears its gate and this runs the same `register_on` path as
+/// selection/watcher registration — status notify to the extension
+/// plus the resync re-emit that reseeds current-domain accrual.
+/// With no bus selected there is nothing to register on: log and
+/// leave recovery to the watcher. (`pub`, not `pub(crate)`: the
+/// binary in `main/mod.rs` is a separate crate from this library.)
+pub async fn re_register_on_selected(
+    link: &LinkState,
+    focused: &SharedFocusedState,
+    outbound: &mpsc::Sender<String>,
+) -> bool {
+    let Some(kind) = link.selected() else {
+        warn!("PingBridge wedge: no daemon bus selected; watcher owns re-registration");
+        return false;
+    };
+    register_on(link, focused, kind, outbound).await
+}
+
 /// Holds the one live `DomainBlocked` forwarder, if any. The tokio
 /// mutex (not std) because the guard is held across the spawn await:
 /// serializing replaces is the whole point (see `replace_locked`).
@@ -681,5 +701,133 @@ mod tests {
         }
         let guard = slot.lock().await;
         assert!(matches!(guard.as_ref(), Some(h) if !h.is_finished()));
+    }
+
+    /// A spawned private bus daemon, killed on drop.
+    struct ChildGuard(std::process::Child);
+
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// Spawn a throwaway `dbus-daemon` session bus, or `None` when
+    /// unavailable (live-bus tests skip with a message then).
+    fn spawn_private_bus() -> Option<(String, ChildGuard)> {
+        use std::io::BufRead;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new("dbus-daemon")
+            .args(["--session", "--print-address=1", "--nofork"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let mut stdout = std::io::BufReader::new(child.stdout.take()?);
+        let mut address = String::new();
+        stdout.read_line(&mut address).ok()?;
+        let address = address.trim().to_owned();
+        if address.is_empty() {
+            return None;
+        }
+        Some((address, ChildGuard(child)))
+    }
+
+    async fn connect_at(address: &str) -> Connection {
+        zbus::connection::Builder::address(address)
+            .expect("address builder")
+            .build()
+            .await
+            .expect("connect to private bus")
+    }
+
+    /// Fake daemon Controller counting `RegisterBridge` calls.
+    struct FakeRegisterController {
+        registers: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[zbus::interface(name = "org.wellbeing.v1.Controller")]
+    impl FakeRegisterController {
+        async fn register_bridge(&self) {
+            use std::sync::atomic::Ordering;
+            self.registers.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    // Given a link with no daemon bus selected, When re-registering
+    // on the selected bus, Then it refuses and stays unregistered
+    // (the watcher owns recovery).
+    #[tokio::test]
+    async fn re_register_on_selected_without_bus_stays_unregistered() {
+        let link = LinkState::new();
+        let focused = SharedFocusedState::new();
+        let (outbound_tx, _outbound_rx) = mpsc::channel::<String>(32);
+
+        let registered = re_register_on_selected(&link, &focused, &outbound_tx).await;
+
+        assert!(!registered);
+        assert!(!link.is_registered());
+    }
+
+    #[tokio::test]
+    async fn re_register_on_selected_registers_and_notifies_extension() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use wellbeing_core::dbus_constants::DAEMON_OBJECT_PATH;
+
+        let Some((address, _bus)) = spawn_private_bus() else {
+            eprintln!(
+                "skipping re_register_on_selected_registers_and_notifies_extension: dbus-daemon not available"
+            );
+            return;
+        };
+        let registers = Arc::new(AtomicUsize::new(0));
+        let daemon_conn = connect_at(&address).await;
+        daemon_conn
+            .object_server()
+            .at(
+                DAEMON_OBJECT_PATH,
+                FakeRegisterController {
+                    registers: registers.clone(),
+                },
+            )
+            .await
+            .expect("serve fake controller");
+        daemon_conn
+            .request_name(DAEMON_BUS_NAME)
+            .await
+            .expect("own controller name");
+
+        // Given the ping loop cleared the gate after a false reply
+        // and the session bus is selected, When re-registering on
+        // the selected bus, Then RegisterBridge lands once, the gate
+        // reopens, and the extension status frame is queued.
+        let link = LinkState::new();
+        let conn = connect_at(&address).await;
+        link.set_session_connection(Some(conn));
+        link.set_selected(Some(BusKind::Session));
+        link.set_registered(false);
+        let focused = SharedFocusedState::new();
+        let (outbound_tx, mut outbound_rx) = mpsc::channel::<String>(32);
+
+        let registered = tokio::time::timeout(
+            Duration::from_secs(5),
+            re_register_on_selected(&link, &focused, &outbound_tx),
+        )
+        .await
+        .expect("re-register completes within timeout");
+
+        assert!(registered);
+        assert!(link.is_registered());
+        assert_eq!(registers.load(Ordering::SeqCst), 1);
+        let frame = tokio::time::timeout(Duration::from_secs(5), outbound_rx.recv())
+            .await
+            .expect("status frame within timeout")
+            .expect("outbound queue stays open");
+        assert!(
+            frame.contains("\"connected\":true"),
+            "extension status frame should report connected: {frame}"
+        );
     }
 }

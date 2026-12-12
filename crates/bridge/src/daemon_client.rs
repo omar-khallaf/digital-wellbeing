@@ -44,8 +44,12 @@ trait DaemonController {
     /// Liveness ping: the daemon stamps its registry liveness entry
     /// only (tracked-domain confirmation is focus state and stays
     /// untouched), so it never needs to probe back into this process
-    /// to learn it is alive.
-    async fn ping_bridge(&self) -> zbus::Result<()>;
+    /// to learn it is alive. The reply is the wedge signal: `true`
+    /// iff this sender is registered or its uid has a registered
+    /// bridge; `false` means this bridge was unregistered daemon-side
+    /// and must re-register. An old daemon answering `()` fails the
+    /// `bool` decode and surfaces as a call failure, never a wedge.
+    async fn ping_bridge(&self) -> zbus::Result<bool>;
 
     #[zbus(signal)]
     fn domain_blocked(&self) -> zbus::Result<DomainBlockedSignal>;
@@ -67,8 +71,9 @@ pub async fn register_with_daemon(conn: &Connection) -> Result<(), DaemonClientE
 /// well inside the daemon's 5-minute tracked-domain trust window.
 pub const PING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Ping the daemon on `conn` (`PingBridge`, no args, no return).
-pub async fn ping_with_daemon(conn: &Connection) -> Result<(), DaemonClientError> {
+/// Ping the daemon on `conn` (`PingBridge`); the reply is the wedge
+/// signal (see the proxy doc).
+pub async fn ping_with_daemon(conn: &Connection) -> Result<bool, DaemonClientError> {
     let proxy = DaemonControllerProxy::builder(conn)
         .build()
         .await
@@ -88,6 +93,10 @@ pub enum PingOutcome {
     /// The call failed; the watcher/registration state machine owns
     /// daemon-loss handling, so the timer only logs it.
     Failed,
+    /// The daemon replied `false`: this bridge is not registered
+    /// daemon-side (wedged), despite its local gate. The ping loop
+    /// clears the gate and re-registers.
+    DaemonReportsUnregistered,
 }
 
 /// One ping tick: while registered, call `PingBridge` on the
@@ -104,7 +113,14 @@ pub async fn ping_daemon_once(link: &LinkState) -> PingOutcome {
         return PingOutcome::NoDaemonBus;
     };
     match ping_with_daemon(&conn).await {
-        Ok(()) => PingOutcome::Sent,
+        Ok(true) => PingOutcome::Sent,
+        Ok(false) => {
+            warn!(
+                ?kind,
+                "PingBridge reply false; daemon reports this bridge unregistered"
+            );
+            PingOutcome::DaemonReportsUnregistered
+        }
         Err(e) => {
             warn!(?kind, error = %e, "PingBridge failed");
             PingOutcome::Failed
@@ -227,19 +243,25 @@ mod tests {
     /// Fake daemon Controller counting `PingBridge` calls.
     struct FakeController {
         pings: Arc<AtomicUsize>,
+        reply: bool,
     }
 
     #[zbus::interface(name = "org.wellbeing.v1.Controller")]
     impl FakeController {
-        async fn ping_bridge(&self) {
+        async fn ping_bridge(&self) -> bool {
             self.pings.fetch_add(1, Ordering::SeqCst);
+            self.reply
         }
     }
 
-    async fn serve_fake_controller(address: &str, pings: Arc<AtomicUsize>) -> Connection {
+    async fn serve_fake_controller(
+        address: &str,
+        pings: Arc<AtomicUsize>,
+        reply: bool,
+    ) -> Connection {
         let conn = connect_at(address).await;
         conn.object_server()
-            .at(DAEMON_OBJECT_PATH, FakeController { pings })
+            .at(DAEMON_OBJECT_PATH, FakeController { pings, reply })
             .await
             .expect("serve fake controller");
         conn.request_name(DAEMON_BUS_NAME)
@@ -283,15 +305,39 @@ mod tests {
             return;
         };
         let pings = Arc::new(AtomicUsize::new(0));
-        let _daemon = serve_fake_controller(&address, pings.clone()).await;
+        let _daemon = serve_fake_controller(&address, pings.clone(), true).await;
         let conn = connect_at(&address).await;
         let link = registered_link(conn);
 
-        // When a ping tick runs, then exactly one PingBridge call lands.
+        // Given a daemon replying true, When a ping tick runs, then
+        // exactly one PingBridge call lands and the outcome is Sent.
         let outcome = tokio::time::timeout(Duration::from_secs(5), ping_daemon_once(&link))
             .await
             .expect("ping completes within timeout");
         assert_eq!(outcome, PingOutcome::Sent);
+        assert_eq!(pings.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn ping_once_registered_false_reply_is_daemon_reports_unregistered() {
+        let Some((address, _bus)) = spawn_private_bus() else {
+            eprintln!(
+                "skipping ping_once_registered_false_reply_is_daemon_reports_unregistered: dbus-daemon not available"
+            );
+            return;
+        };
+        let pings = Arc::new(AtomicUsize::new(0));
+        let _daemon = serve_fake_controller(&address, pings.clone(), false).await;
+        let conn = connect_at(&address).await;
+        let link = registered_link(conn);
+
+        // Given a daemon replying false, When a ping tick runs, then
+        // the distinct unregistered outcome is reported (the ping
+        // loop re-registers on it) after exactly one call.
+        let outcome = tokio::time::timeout(Duration::from_secs(5), ping_daemon_once(&link))
+            .await
+            .expect("ping completes within timeout");
+        assert_eq!(outcome, PingOutcome::DaemonReportsUnregistered);
         assert_eq!(pings.load(Ordering::SeqCst), 1);
     }
 

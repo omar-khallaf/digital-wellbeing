@@ -225,7 +225,12 @@ async fn server_main(origin: Option<&str>) -> Result<()> {
         token.clone(),
     ));
     let writer_task = tokio::spawn(run_stdout_writer(outbound_rx, token.clone()));
-    let ping_task = tokio::spawn(run_bridge_ping(link.clone(), token.clone()));
+    let ping_task = tokio::spawn(run_bridge_ping(
+        link.clone(),
+        focused.clone(),
+        outbound_tx.clone(),
+        token.clone(),
+    ));
     let reader_task = tokio::spawn(run_stdin_reader(focused, link, token.clone()));
 
     info!("wellbeing-bridge started");
@@ -244,8 +249,18 @@ async fn server_main(origin: Option<&str>) -> Result<()> {
 /// [`daemon_client::PING_INTERVAL`] on the selected bus. The ping is
 /// bridge-initiated, so daemon liveness never depends on a
 /// daemon-to-bridge probe reaching this process. Failures are logged
-/// inside the tick; the watcher owns daemon-loss handling.
-async fn run_bridge_ping(link: Arc<LinkState>, token: CancellationToken) {
+/// inside the tick; the watcher owns daemon-loss handling. A `false`
+/// reply is the wedge signal the watcher cannot see (daemon-side
+/// unregistration while this unique name survived): clear the gate
+/// and re-register on the selected bus, which also resync-re-emits
+/// the focused domain. Racing a watcher re-register is harmless —
+/// daemon registration is replace-by-instance idempotent.
+async fn run_bridge_ping(
+    link: Arc<LinkState>,
+    focused: SharedFocusedState,
+    outbound_tx: mpsc::Sender<String>,
+    token: CancellationToken,
+) {
     let mut interval = tokio::time::interval(daemon_client::PING_INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -255,7 +270,17 @@ async fn run_bridge_ping(link: Arc<LinkState>, token: CancellationToken) {
                 break;
             }
             _ = interval.tick() => {
-                daemon_client::ping_daemon_once(&link).await;
+                match daemon_client::ping_daemon_once(&link).await {
+                    daemon_client::PingOutcome::DaemonReportsUnregistered => {
+                        link.set_registered(false);
+                        bus_resolution::re_register_on_selected(&link, &focused, &outbound_tx)
+                            .await;
+                    }
+                    daemon_client::PingOutcome::Sent
+                    | daemon_client::PingOutcome::NotRegistered
+                    | daemon_client::PingOutcome::NoDaemonBus
+                    | daemon_client::PingOutcome::Failed => {}
+                }
             }
         }
     }

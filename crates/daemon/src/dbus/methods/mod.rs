@@ -19,7 +19,7 @@ use zbus::interface;
 
 use crate::platform::linux::{BridgeProxy, PluginManagerProxy};
 
-use super::controller::DaemonInterface;
+use super::controller::{DaemonInterface, PingReply};
 use super::core::require_root;
 use super::signals;
 use crate::signal::DaemonSignal;
@@ -280,31 +280,36 @@ impl DaemonInterface {
     /// ONLY the registry liveness entry: tracked-domain state
     /// (confirmation, accrual start, blocked entries, event buffer)
     /// is untouched — liveness is not focus confirmation, and
-    /// refreshing it would mask a missed unfocus. A sender that is
-    /// not the currently registered bridge instance for its
-    /// authenticated uid is logged and ignored with `Ok(())`: the
-    /// method has no ack payload, and failing the call would only
-    /// disturb the bridge's otherwise stateless cadence
-    /// (registration state is owned by the watcher, not ping results).
+    /// refreshing it would mask a missed unfocus.
+    ///
+    /// The reply is the wedge signal: `true` iff this sender is the
+    /// registered instance for its authenticated uid or any bridge
+    /// is registered for that uid (a newer replacement — anti-flap;
+    /// see `BridgeRegistry::note_ping`). `false` tells the
+    /// bridge it is not registered (e.g. unregistered by a tick
+    /// probe failure while its unique name survived), so it clears
+    /// its gate and re-registers. The watcher still owns
+    /// daemon-loss handling on the bridge side; a false reply only
+    /// covers the wedge the watcher cannot see.
     async fn ping_bridge(
         &self,
         #[zbus(connection)] conn: &zbus::Connection,
         #[zbus(header)] header: zbus::message::Header<'_>,
-    ) -> fdo::Result<()> {
+    ) -> fdo::Result<bool> {
         let sender_str = header
             .sender()
             .ok_or_else(|| fdo::Error::Failed("no sender".into()))?
             .to_owned();
         let uid = self.auth_cache.authenticate(conn, header).await?;
         let ping_millis = chrono::Utc::now().timestamp_millis();
-        let matched = {
+        let reply = {
             let mut reg = self.bridge_registry.write().await;
-            reg.note_ping_by_sender(&sender_str, uid, ping_millis)
+            reg.note_ping(&sender_str, uid, ping_millis)
         };
-        if matched.is_none() {
-            tracing::warn!(?uid, sender = %sender_str, "PingBridge from unregistered bridge sender; ignored");
+        if reply != PingReply::Matched {
+            tracing::warn!(?uid, sender = %sender_str, reply = ?reply, "PingBridge from unregistered bridge sender; stamp ignored");
         }
-        Ok(())
+        Ok(reply.is_registered())
     }
 
     async fn get_blocked_apps(
