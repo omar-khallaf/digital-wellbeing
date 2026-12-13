@@ -3,6 +3,8 @@
 //! Uses a transactional get-or-insert pattern: SELECT first, then INSERT
 //! with RETURNING if not found. No ON CONFLICT.
 
+use std::collections::HashMap;
+
 use wellbeing_core::AppClass;
 
 use crate::store::connection::DbConn;
@@ -50,9 +52,9 @@ impl AppsDao {
     pub(crate) async fn batch_load_apps(
         conn: &DbConn,
         app_ids: &[i32],
-    ) -> anyhow::Result<std::collections::HashMap<i32, String>> {
+    ) -> anyhow::Result<HashMap<i32, String>> {
         if app_ids.is_empty() {
-            return Ok(std::collections::HashMap::new());
+            return Ok(HashMap::new());
         }
 
         let placeholders: Vec<String> = app_ids.iter().map(|_| "?".to_string()).collect();
@@ -68,7 +70,7 @@ impl AppsDao {
         let mut result = conn
             .query(&sql, turso::params_from_iter(app_ids.to_vec()))
             .await?;
-        let mut map = std::collections::HashMap::new();
+        let mut map = HashMap::new();
         while let Some(row) = result.next().await? {
             map.insert(row.get::<i32>(0)?, row.get::<String>(1)?);
         }

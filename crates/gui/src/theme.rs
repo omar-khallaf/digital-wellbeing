@@ -5,6 +5,8 @@
 //! dark/light modes. We expose a thin ergonomic layer + a spacing/radius scale
 //! so every screen shares one visual language instead of ad-hoc `hsla()` calls.
 
+use std::collections::HashMap;
+
 use gpui::*;
 use gpui_component::theme::Theme;
 
@@ -160,8 +162,8 @@ thread_local! {
     /// cache is output-transparent and thread-confined, and inputs are
     /// the fixed category palette (a handful of hex strings). Growth is
     /// additionally capped in `parse_hex` (stops caching past 128 keys).
-    static PARSE_HEX_CACHE: std::cell::RefCell<std::collections::HashMap<String, Option<Hsla>>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
+    static PARSE_HEX_CACHE: std::cell::RefCell<HashMap<String, Option<Hsla>>> =
+        std::cell::RefCell::new(HashMap::new());
 }
 
 /// Parse `#rrggbb` into `Hsla` (memoized). Returns `None` on malformed input.

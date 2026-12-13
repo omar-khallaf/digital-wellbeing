@@ -39,8 +39,7 @@ impl CategoryDao {
         }
 
         // Group pairs by UID so we can batch per-UID queries
-        let mut uid_groups: std::collections::HashMap<u32, Vec<i32>> =
-            std::collections::HashMap::new();
+        let mut uid_groups: HashMap<u32, Vec<i32>> = HashMap::new();
         let mut all_app_set: std::collections::BTreeSet<i32> = std::collections::BTreeSet::new();
         for &(uid, app_id) in pairs {
             uid_groups.entry(uid.0).or_default().push(app_id);

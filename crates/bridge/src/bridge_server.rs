@@ -503,7 +503,7 @@ mod tests {
             summary: String,
             body: String,
             actions: Vec<String>,
-            hints: std::collections::HashMap<String, zvariant::OwnedValue>,
+            hints: HashMap<String, zvariant::OwnedValue>,
             expire_timeout: i32,
         ) -> u32 {
             self.calls

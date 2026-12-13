@@ -158,6 +158,7 @@ impl<P: crate::platform::Platform, C: wellbeing_core::Clock> EnforcerActor<P, C>
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -1634,7 +1635,7 @@ mod tests {
             registry: actor.platform.registry(),
             bridge_registry: actor.bridge_registry.clone(),
             event_tx,
-            blocked_apps: Arc::new(RwLock::new(std::collections::HashMap::new())),
+            blocked_apps: Arc::new(RwLock::new(HashMap::new())),
             blocked_domains,
             tokio_handle: tokio::runtime::Handle::current(),
             policy_tx: actor.policy_mutation_handle(),
