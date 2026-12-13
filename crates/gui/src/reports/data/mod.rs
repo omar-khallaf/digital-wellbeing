@@ -36,7 +36,7 @@ impl ReportsViewModel {
     /// ORDER BY total_millis DESC in SQL via the generated `total_millis`
     /// column) — no GUI-side sorting or aggregation needed.
     pub fn recompute_derived(&mut self, range: DateRange) {
-        let Some(ref mut data) = self.data else {
+        let Some(mut data) = self.data.take() else {
             self.bar_chart.clear();
             self.day_timelines.clear();
             self.app_list.clear();
@@ -173,12 +173,13 @@ impl ReportsViewModel {
             .iter()
             .map(|ac| (ac.app_class.to_string(), ac.display_name.clone()))
             .collect();
+        let day_seed = data.day_seed.clone();
         let day_timelines = build_stacked_timelines(
-            &mut data.day_events,
+            &mut Arc::make_mut(&mut data).day_events,
             range,
             &app_names,
             Utc::now(),
-            data.day_seed.clone(),
+            day_seed,
         );
 
         // ── Top-level KPIs ────────────────────────────────────────────────────
@@ -187,6 +188,7 @@ impl ReportsViewModel {
             .map(|s| s.display_name.clone())
             .unwrap_or_else(|| "\u{2014}".into());
 
+        self.data = Some(data);
         self.bar_chart = bar_chart;
         self.day_timelines = day_timelines;
         self.app_list = app_list;

@@ -54,7 +54,7 @@ pub struct ReportTitleEntry {
 pub struct ReportsViewModel {
     /// Raw data bundle (like `MutableStateFlow<ReportsData?>`).
     /// `None` before the first successful fetch.
-    pub data: Option<ReportsData>,
+    pub data: Option<Arc<ReportsData>>,
     pub date_range: DateRange,
     pub bar_chart: Vec<DailyBar>,
     /// One timeline per day in `date_range`, ascending (stacked rows).

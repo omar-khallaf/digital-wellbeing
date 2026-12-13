@@ -228,7 +228,7 @@ async fn do_full_fetch(
             if fetch_gen != *generation {
                 return None;
             }
-            vm.data = Some(data);
+            vm.data = Some(Arc::new(data));
             vm.recompute_derived(range);
             let _ = tx.send(Some(Arc::new(vm.clone())));
             Some(range)
