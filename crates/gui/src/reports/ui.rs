@@ -6,6 +6,8 @@ mod screen;
 
 pub use screen::ReportsScreen;
 
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::prelude::*;
@@ -48,9 +50,9 @@ pub struct ReportsView {
     pub apply_enabled: bool,
     pub screen: WeakEntity<ReportsScreen>,
     pub selection: IntervalSelection,
-    pub track_bounds: std::rc::Rc<std::collections::HashMap<chrono::NaiveDate, TrackBoundsCell>>,
-    pub track_focus: Arc<std::collections::HashMap<chrono::NaiveDate, FocusHandle>>,
-    pub track_ids: Arc<std::collections::HashMap<chrono::NaiveDate, SharedString>>,
+    pub track_bounds: Rc<HashMap<chrono::NaiveDate, TrackBoundsCell>>,
+    pub track_focus: Arc<HashMap<chrono::NaiveDate, FocusHandle>>,
+    pub track_ids: Arc<HashMap<chrono::NaiveDate, SharedString>>,
     pub track_focus_fallback: FocusHandle,
 }
 

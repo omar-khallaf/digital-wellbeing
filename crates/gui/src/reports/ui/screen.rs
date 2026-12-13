@@ -12,6 +12,7 @@
 //!
 //! [`ReportsViewModel`]: crate::reports::ReportsViewModel
 
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -59,13 +60,13 @@ pub struct ReportsScreen {
     selection: IntervalSelection,
     /// Per-day last painted track bounds for pointer hit-testing.
     /// Rebuilt on sync, retaining cells for days that stay in scope.
-    track_bounds: Rc<std::collections::HashMap<chrono::NaiveDate, TrackBoundsCell>>,
+    track_bounds: Rc<HashMap<chrono::NaiveDate, TrackBoundsCell>>,
     /// Per-day track focus handles (Escape clears the pin).
-    track_focus: Arc<std::collections::HashMap<chrono::NaiveDate, FocusHandle>>,
+    track_focus: Arc<HashMap<chrono::NaiveDate, FocusHandle>>,
     /// Per-day track element ids, built once when a day enters scope
     /// (retained like the bounds/focus maps) so render clones a
     /// `SharedString` instead of formatting per row per render.
-    track_ids: Arc<std::collections::HashMap<chrono::NaiveDate, SharedString>>,
+    track_ids: Arc<HashMap<chrono::NaiveDate, SharedString>>,
     /// Focus fallback for a row whose day has no handle yet (rows only
     /// render after a sync, which populates `track_focus`).
     track_focus_fallback: FocusHandle,
@@ -128,9 +129,9 @@ impl ReportsScreen {
             selected_range,
             reports_refresh_tx,
             selection: IntervalSelection::default(),
-            track_bounds: Rc::new(std::collections::HashMap::new()),
-            track_focus: Arc::new(std::collections::HashMap::new()),
-            track_ids: Arc::new(std::collections::HashMap::new()),
+            track_bounds: Rc::new(HashMap::new()),
+            track_focus: Arc::new(HashMap::new()),
+            track_ids: Arc::new(HashMap::new()),
             track_focus_fallback: cx.focus_handle(),
             _vm_task,
         }
