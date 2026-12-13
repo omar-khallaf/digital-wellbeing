@@ -387,7 +387,7 @@ pub struct DaemonInterface {
     /// Sender→uid resolutions for this serving connection (see
     /// `core::AuthCache`); fresh per interface instance, so the
     /// watchdog's re-acquired connection never inherits stale mappings.
-    pub(crate) auth_cache: std::sync::Arc<super::core::AuthCache>,
+    pub(crate) auth_cache: Arc<super::core::AuthCache>,
 }
 
 impl DaemonInterface {
@@ -417,7 +417,7 @@ impl DaemonInterface {
             policy_tx,
             signal_tx,
             tokio_handle,
-            auth_cache: std::sync::Arc::new(super::core::AuthCache::default()),
+            auth_cache: Arc::new(super::core::AuthCache::default()),
         }
     }
 }

@@ -77,7 +77,7 @@ pub struct FlowState {
 /// - `BridgeStatusChanged` → payload flag only, patched even while hidden
 pub fn spawn_dashboard_flow(
     repo: DashboardRepo,
-    state: std::sync::Arc<FlowState>,
+    state: Arc<FlowState>,
     mut presence_rx: broadcast::Receiver<DaemonPresenceEvent>,
     mut refresh_rx: broadcast::Receiver<()>,
     vm_tx: watch::Sender<Option<Arc<DashboardViewModel>>>,

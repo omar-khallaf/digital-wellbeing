@@ -51,15 +51,15 @@ impl DashboardViewModel {
         // not slice strings.
         self.pie_app = build_app_slices(&data.app_summary, &data.app_categories)
             .into_iter()
-            .map(std::sync::Arc::new)
+            .map(Arc::new)
             .collect();
         self.pie_category = build_category_slices(&data.category_summary, &data.categories)
             .into_iter()
-            .map(std::sync::Arc::new)
+            .map(Arc::new)
             .collect();
         self.pie_domain = build_domain_slices(&data.domain_summary)
             .into_iter()
-            .map(std::sync::Arc::new)
+            .map(Arc::new)
             .collect();
         // Top apps/titles use pre-aggregated, pre-sorted data from daemon
         self.top_apps =
