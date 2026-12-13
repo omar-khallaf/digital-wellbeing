@@ -141,6 +141,16 @@ impl DashboardScreen {
         }
     }
 
+    /// Timeline mouse-leave (outside render): end the hover preview
+    /// only when it belongs to the day whose track was left (a stale
+    /// leave must not clear a newer row's preview); a pin survives.
+    pub(crate) fn leave_timeline(&mut self, date: chrono::NaiveDate, cx: &mut Context<'_, Self>) {
+        if self.selection.clear_preview_for_date(date) {
+            self.sync_pie_emphasis(cx);
+            cx.notify();
+        }
+    }
+
     /// Timeline press event (outside render): pin the resolved block
     /// (re-click pinned or gap press clears; another block moves it).
     pub(crate) fn press_timeline_block(

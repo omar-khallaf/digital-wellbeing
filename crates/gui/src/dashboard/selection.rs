@@ -53,11 +53,23 @@ impl BlockKey {
 /// (mirrors the hourly-bucket clipping).
 pub fn effective_span_ms(timeline: &DayTimeline, block: &TimelineBlock) -> (i64, i64) {
     let (day_start, day_end) = day_bounds_ms(timeline.date);
+    effective_span_ms_in_day(block, day_start, day_end, timeline.now.timestamp_millis())
+}
+
+/// [`effective_span_ms`] with the day bounds and build-time `now` hoisted
+/// out by the caller, so per-block loops (hit-testing, aggregates) pay
+/// the timestamp conversions once instead of per block.
+fn effective_span_ms_in_day(
+    block: &TimelineBlock,
+    day_start: i64,
+    day_end: i64,
+    now_ms: i64,
+) -> (i64, i64) {
     let start = block.start.timestamp_millis().max(day_start);
     let end = block
         .end
         .map(|e| e.timestamp_millis())
-        .unwrap_or_else(|| timeline.now.timestamp_millis())
+        .unwrap_or(now_ms)
         .min(day_end)
         .max(start);
     (start, end)
@@ -86,6 +98,16 @@ pub fn block_for_fragment<'a>(
 /// neighbour, and within each class the nearest segment centre wins
 /// (earliest start breaks ties). Gaps are inert: beyond tolerance over
 /// a gap → `None`.
+///
+/// Blocks are emitted chronologically by the timeline builder (sorted
+/// by start, gaps inserted between neighbours — see the builder's
+/// debug assertion), so only blocks whose spans can intersect the
+/// tolerance window around `x_px` are examined: a `partition_point`
+/// over block starts bounds the window above, and a short backward
+/// walk (effective ends are monotonic for non-overlapping builder
+/// output) bounds it below. The window is widened by 1ms against
+/// float rounding; the exact px distance filter below is unchanged,
+/// so ranking semantics are identical to a full scan.
 pub fn block_at_x_px(
     timeline: &DayTimeline,
     x_px: f32,
@@ -95,11 +117,28 @@ pub fn block_at_x_px(
     if track_width_px <= 0.0 {
         return None;
     }
-    let (day_start, _) = day_bounds_ms(timeline.date);
+    let (day_start, day_end) = day_bounds_ms(timeline.date);
+    let now_ms = timeline.now.timestamp_millis();
     let to_px = |ms: i64| (ms - day_start) as f32 / 86_400_000.0 * track_width_px;
+    let ms_per_px = 86_400_000.0 / track_width_px as f64;
+    let window_end_ms =
+        day_start as f64 + x_px as f64 * ms_per_px + tolerance_px as f64 * ms_per_px + 1.0;
+    let window_start_ms =
+        day_start as f64 + x_px as f64 * ms_per_px - tolerance_px as f64 * ms_per_px - 1.0;
+    let blocks = &timeline.blocks;
+    let upper = blocks.partition_point(|b| b.start.timestamp_millis() as f64 <= window_end_ms);
+    let mut lower = upper;
+    while lower > 0 {
+        let prev = &blocks[lower - 1];
+        let (_, prev_end) = effective_span_ms_in_day(prev, day_start, day_end, now_ms);
+        if (prev_end as f64) < window_start_ms {
+            break;
+        }
+        lower -= 1;
+    }
     let mut best: Option<(bool, f32, i64, BlockKey)> = None;
-    for block in timeline.blocks.iter().filter(|b| !b.is_gap) {
-        let (start, end) = effective_span_ms(timeline, block);
+    for block in blocks[lower..upper].iter().filter(|b| !b.is_gap) {
+        let (start, end) = effective_span_ms_in_day(block, day_start, day_end, now_ms);
         let (left, right) = (to_px(start), to_px(end));
         let distance = if x_px < left {
             left - x_px
@@ -137,8 +176,9 @@ pub fn block_at_x_px(
 /// (`0.0`–`1.0`), for anchoring its popup above the segment.
 pub fn block_centre_fraction(timeline: &DayTimeline, key: &BlockKey) -> Option<f32> {
     let block = timeline.blocks.iter().find(|b| key.matches(timeline, b))?;
-    let (start, end) = effective_span_ms(timeline, block);
-    let (day_start, _) = day_bounds_ms(timeline.date);
+    let (day_start, day_end) = day_bounds_ms(timeline.date);
+    let (start, end) =
+        effective_span_ms_in_day(block, day_start, day_end, timeline.now.timestamp_millis());
     Some(((start + end) / 2 - day_start) as f32 / 86_400_000.0)
 }
 
@@ -153,6 +193,8 @@ pub struct AppDayAggregate {
 }
 
 pub fn aggregate_for_app(timeline: &DayTimeline, app_class: &str) -> AppDayAggregate {
+    let (day_start, day_end) = day_bounds_ms(timeline.date);
+    let now_ms = timeline.now.timestamp_millis();
     let mut aggregate = AppDayAggregate {
         total_millis: 0,
         focused_times: 0,
@@ -162,7 +204,7 @@ pub fn aggregate_for_app(timeline: &DayTimeline, app_class: &str) -> AppDayAggre
         .iter()
         .filter(|b| !b.is_gap && b.app_class == app_class)
     {
-        let (start, end) = effective_span_ms(timeline, block);
+        let (start, end) = effective_span_ms_in_day(block, day_start, day_end, now_ms);
         aggregate.total_millis += end - start;
         aggregate.focused_times += 1;
     }
@@ -194,7 +236,9 @@ pub struct IntervalPopup {
 
 pub fn popup_for(timeline: &DayTimeline, key: &BlockKey, day_label: &str) -> Option<IntervalPopup> {
     let block = timeline.blocks.iter().find(|b| key.matches(timeline, b))?;
-    let (start_ms, end_ms) = effective_span_ms(timeline, block);
+    let (day_start, day_end) = day_bounds_ms(timeline.date);
+    let (start_ms, end_ms) =
+        effective_span_ms_in_day(block, day_start, day_end, timeline.now.timestamp_millis());
     let format_time = |ms: i64| {
         DateTime::<Utc>::from_timestamp_millis(ms)
             .map(|dt| dt.format("%H:%M").to_string())
@@ -260,6 +304,22 @@ impl IntervalSelection {
         }
         self.preview = key;
         true
+    }
+
+    /// Pointer left the track for `date`: end the preview only when it
+    /// belongs to that day's track. gpui can deliver one row's leave
+    /// after the next row's move within a single dispatch (and defers
+    /// hover updates to the next frame), so an unconditional clear
+    /// would wipe the newly entered row's preview. Returns whether
+    /// state changed.
+    pub fn clear_preview_for_date(&mut self, date: chrono::NaiveDate) -> bool {
+        match &self.preview {
+            Some(key) if key.date == date => {
+                self.preview = None;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Click on a block pins it (clicking the pinned block clears the
@@ -578,6 +638,138 @@ mod tests {
         assert!(sel.set_preview(None));
         assert_eq!(sel.active(), Some(&firefox));
         assert_eq!(sel.pinned(), Some(&firefox));
+    }
+
+    // Given a preview on one day's track and a pin underneath
+    // When a leave event arrives scoped to a different day (gpui can
+    // deliver the previous row's leave after the next row's move in
+    // one dispatch)
+    // Then the preview survives; a leave scoped to its own day ends
+    // it and leaves the pin untouched.
+    #[test]
+    fn leave_for_other_date_keeps_preview_and_pin() {
+        let tl = sample();
+        let firefox = key(&tl, "org.mozilla.Firefox", 540);
+        let code = key(&tl, "com.Code.App", 620);
+        let other_day = day() + chrono::Days::new(1);
+        let mut sel = IntervalSelection::default();
+        sel.click(Some(code.clone()));
+        sel.set_preview(Some(firefox.clone()));
+
+        assert!(!sel.clear_preview_for_date(other_day));
+        assert_eq!(sel.preview(), Some(&firefox));
+        assert_eq!(sel.active(), Some(&firefox));
+
+        assert!(sel.clear_preview_for_date(tl.date));
+        assert_eq!(sel.preview(), None);
+        assert_eq!(sel.pinned(), Some(&code));
+        assert_eq!(sel.active(), Some(&code));
+        // Repeating the leave is not a change.
+        assert!(!sel.clear_preview_for_date(tl.date));
+    }
+
+    // Given a long morning block followed by a tiny block
+    // When the pointer sits deep inside the long block, far past
+    // every later block start
+    // Then the windowed search still resolves to the long block
+    // (the backward walk crosses intervening starts), and builder
+    // output stays chronological for the search invariant.
+    #[test]
+    fn block_at_x_long_block_resolves_far_from_its_start() {
+        let tl = build(
+            vec![
+                row(EventType::Focus, at(540), "app.long"),
+                row(EventType::Unfocus, at(1020), "app.long"),
+                row(EventType::Focus, at(1022), "app.tiny"),
+                row(EventType::Unfocus, at(1024), "app.tiny"),
+            ],
+            at(1080),
+            None,
+        );
+        assert!(
+            tl.blocks.windows(2).all(|w| w[0].start <= w[1].start),
+            "builder blocks must be chronological by start"
+        );
+        // 2400px track = 100px/hour; 16:30 is 1650px, inside the long
+        // block (900-1700px) and far from its start.
+        let hit = block_at_x_px(&tl, 1650.0, 2400.0, HIT_TOLERANCE_PX).unwrap();
+        assert_eq!(hit, key(&tl, "app.long", 540));
+        // Just past the long block's end snaps to the tiny neighbour.
+        let snapped = block_at_x_px(&tl, 1704.0, 2400.0, HIT_TOLERANCE_PX).unwrap();
+        assert_eq!(snapped, key(&tl, "app.tiny", 1022));
+    }
+
+    // Given a busy day timeline (long blocks, tiny blocks, gaps, an
+    // hour-crossing block, an open block)
+    // When the windowed `block_at_x_px` is swept across the track
+    // Then every position resolves exactly as a brute-force full scan
+    // with the same ranking semantics (containment > snap, nearest
+    // centre, earliest-start tie) — the window must never exclude the
+    // winning candidate.
+    #[test]
+    fn block_at_x_windowed_matches_full_scan_sweep() {
+        let tl = build(
+            vec![
+                row(EventType::Focus, at(30), "app.a"),
+                row(EventType::Unfocus, at(420), "app.a"),
+                row(EventType::Focus, at(425), "app.b"),
+                row(EventType::Unfocus, at(427), "app.b"),
+                row(EventType::Focus, at(500), "app.c"),
+                row(EventType::Unfocus, at(700), "app.c"),
+                row(EventType::Focus, at(705), "app.a"),
+                row(EventType::Unfocus, at(706), "app.a"),
+                row(EventType::Focus, at(1000), "app.b"),
+            ],
+            at(1200),
+            None,
+        );
+        let (day_start, _) = day_bounds_ms(tl.date);
+        let brute = |x_px: f32, width: f32| -> Option<BlockKey> {
+            let mut best: Option<(bool, f32, i64, BlockKey)> = None;
+            for block in tl.blocks.iter().filter(|b| !b.is_gap) {
+                let (start, end) = effective_span_ms(&tl, block);
+                let left = (start - day_start) as f32 / 86_400_000.0 * width;
+                let right = (end - day_start) as f32 / 86_400_000.0 * width;
+                let distance = if x_px < left {
+                    left - x_px
+                } else if x_px > right {
+                    x_px - right
+                } else {
+                    0.0
+                };
+                if distance > HIT_TOLERANCE_PX {
+                    continue;
+                }
+                let centre_distance = (x_px - (left + right) / 2.0).abs();
+                let candidate = BlockKey::of_block(tl.date, block);
+                let snapped_only = distance > 0.0;
+                let better = match &best {
+                    None => true,
+                    Some((best_snapped, best_dist, best_start, _)) => {
+                        (!snapped_only && *best_snapped)
+                            || (snapped_only == *best_snapped
+                                && (centre_distance < *best_dist
+                                    || (centre_distance == *best_dist
+                                        && candidate.start_ms < *best_start)))
+                    }
+                };
+                if better {
+                    best = Some((snapped_only, centre_distance, candidate.start_ms, candidate));
+                }
+            }
+            best.map(|(_, _, _, key)| key)
+        };
+        for width in [800.0_f32, 2400.0] {
+            let mut x = -20.0_f32;
+            while x <= width + 20.0 {
+                assert_eq!(
+                    block_at_x_px(&tl, x, width, HIT_TOLERANCE_PX),
+                    brute(x, width),
+                    "windowed/full-scan mismatch at x={x} width={width}"
+                );
+                x += 0.37;
+            }
+        }
     }
 
     // Given a pinned/previewed block

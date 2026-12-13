@@ -114,6 +114,15 @@ impl RenderOnce for DashboardView {
                                     });
                                 }
                             });
+                            let leave_screen = self.screen.clone();
+                            let on_leave: crate::dashboard::BlockLeaveHandler =
+                                Arc::new(move |date, app| {
+                                    if let Some(screen) = leave_screen.upgrade() {
+                                        screen.update(app, |screen, cx| {
+                                            screen.leave_timeline(date, cx)
+                                        });
+                                    }
+                                });
                             let press_screen = self.screen.clone();
                             let on_press: BlockKeyHandler = Arc::new(move |key, app| {
                                 if let Some(screen) = press_screen.upgrade() {
@@ -138,6 +147,7 @@ impl RenderOnce for DashboardView {
                                         bounds: self.track_bounds.clone(),
                                         focus_handle: self.track_focus.clone(),
                                         on_hover,
+                                        on_leave,
                                         on_press,
                                         on_escape,
                                     },

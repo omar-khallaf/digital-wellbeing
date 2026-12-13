@@ -61,6 +61,10 @@ pub struct ReportsScreen {
     track_bounds: std::collections::HashMap<chrono::NaiveDate, TrackBoundsCell>,
     /// Per-day track focus handles (Escape clears the pin).
     track_focus: std::collections::HashMap<chrono::NaiveDate, FocusHandle>,
+    /// Per-day track element ids, built once when a day enters scope
+    /// (retained like the bounds/focus maps) so render clones a
+    /// `SharedString` instead of formatting per row per render.
+    track_ids: std::collections::HashMap<chrono::NaiveDate, SharedString>,
     /// Focus fallback for a row whose day has no handle yet (rows only
     /// render after a sync, which populates `track_focus`).
     track_focus_fallback: FocusHandle,
@@ -82,7 +86,7 @@ impl ReportsScreen {
             cx.new(|cx| ListState::new(RepDomainsDelegate::new(Arc::new(Vec::new())), window, cx));
         let titles_list =
             cx.new(|cx| ListState::new(RepTitlesDelegate::new(Arc::new(Vec::new())), window, cx));
-        let daily_bar_view = cx.new(|_| DailyBarChartView { data: Vec::new() });
+        let daily_bar_view = cx.new(|_| DailyBarChartView::new());
 
         // Calendar selection emits `Change` only for complete ranges
         // (pinned-rev `emit_change` gates on `is_complete()`), so a
@@ -125,6 +129,7 @@ impl ReportsScreen {
             selection: IntervalSelection::default(),
             track_bounds: std::collections::HashMap::new(),
             track_focus: std::collections::HashMap::new(),
+            track_ids: std::collections::HashMap::new(),
             track_focus_fallback: cx.focus_handle(),
             _vm_task,
         }
@@ -215,6 +220,15 @@ impl ReportsScreen {
         }
     }
 
+    /// Timeline mouse-leave (outside render): end the hover preview
+    /// only when it belongs to the day whose track was left (a stale
+    /// leave must not clear a newer row's preview); a pin survives.
+    pub(crate) fn leave_timeline(&mut self, date: chrono::NaiveDate, cx: &mut Context<'_, Self>) {
+        if self.selection.clear_preview_for_date(date) {
+            cx.notify();
+        }
+    }
+
     /// Timeline press event (outside render): pin the resolved block
     /// (re-click pinned or gap press clears; another block moves it).
     pub(crate) fn press_timeline_block(
@@ -300,6 +314,7 @@ impl ReportsScreen {
         let dates: Vec<chrono::NaiveDate> = vm.day_timelines.iter().map(|tl| tl.date).collect();
         self.track_bounds.retain(|date, _| dates.contains(date));
         self.track_focus.retain(|date, _| dates.contains(date));
+        self.track_ids.retain(|date, _| dates.contains(date));
         for date in dates {
             self.track_bounds
                 .entry(date)
@@ -307,6 +322,9 @@ impl ReportsScreen {
             self.track_focus
                 .entry(date)
                 .or_insert_with(|| cx.focus_handle());
+            self.track_ids
+                .entry(date)
+                .or_insert_with(|| SharedString::from(format!("timeline-track-reports-{date}")));
         }
     }
 }
@@ -345,6 +363,7 @@ impl Render for ReportsScreen {
                     selection: self.selection.clone(),
                     track_bounds: self.track_bounds.clone(),
                     track_focus: self.track_focus.clone(),
+                    track_ids: self.track_ids.clone(),
                     track_focus_fallback: self.track_focus_fallback.clone(),
                 },
                 window,

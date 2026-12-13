@@ -26,7 +26,7 @@ use crate::components::{
 };
 use crate::dashboard::IntervalSelection;
 use crate::dashboard::{
-    BlockKeyHandler, DayTimelineRow, TimelineTrackInteraction, TrackBoundsCell,
+    BlockKeyHandler, BlockLeaveHandler, DayTimelineRow, TimelineTrackInteraction, TrackBoundsCell,
     new_track_bounds_cell,
 };
 use crate::theme::{self, rad, sp};
@@ -50,6 +50,7 @@ pub struct ReportsView {
     pub selection: IntervalSelection,
     pub track_bounds: std::collections::HashMap<chrono::NaiveDate, TrackBoundsCell>,
     pub track_focus: std::collections::HashMap<chrono::NaiveDate, FocusHandle>,
+    pub track_ids: std::collections::HashMap<chrono::NaiveDate, SharedString>,
     pub track_focus_fallback: FocusHandle,
 }
 
@@ -75,6 +76,34 @@ impl RenderOnce for ReportsView {
                 screen.update(app, |screen, cx| screen.apply_custom_range(cx));
             }
         };
+
+        // Timeline row handlers capture only the screen weak handle,
+        // so one shared set is built per render and cloned per row
+        // (up to 90) instead of allocating fresh closures per row.
+        let timeline_hover_screen = self.screen.clone();
+        let on_timeline_hover: BlockKeyHandler = Arc::new(move |key, app| {
+            if let Some(screen) = timeline_hover_screen.upgrade() {
+                screen.update(app, |screen, cx| screen.set_timeline_preview(key, cx));
+            }
+        });
+        let timeline_leave_screen = self.screen.clone();
+        let on_timeline_leave: BlockLeaveHandler = Arc::new(move |date, app| {
+            if let Some(screen) = timeline_leave_screen.upgrade() {
+                screen.update(app, |screen, cx| screen.leave_timeline(date, cx));
+            }
+        });
+        let timeline_press_screen = self.screen.clone();
+        let on_timeline_press: BlockKeyHandler = Arc::new(move |key, app| {
+            if let Some(screen) = timeline_press_screen.upgrade() {
+                screen.update(app, |screen, cx| screen.press_timeline_block(key, cx));
+            }
+        });
+        let timeline_escape_screen = self.screen.clone();
+        let on_timeline_escape: Arc<dyn Fn(&mut App)> = Arc::new(move |app| {
+            if let Some(screen) = timeline_escape_screen.upgrade() {
+                screen.update(app, |screen, cx| screen.clear_timeline_pin(cx));
+            }
+        });
 
         v_flex()
             .gap_4()
@@ -156,44 +185,25 @@ impl RenderOnce for ReportsView {
                                         .map(|tl| {
                                             // Per-row timeline events reach
                                             // the screen through the weak
-                                            // handle, mutated inside handlers.
-                                            let hover_screen = self.screen.clone();
-                                            let on_hover: BlockKeyHandler =
-                                                Arc::new(move |key, app| {
-                                                    if let Some(screen) = hover_screen.upgrade() {
-                                                        screen.update(app, |screen, cx| {
-                                                            screen.set_timeline_preview(key, cx)
-                                                        });
-                                                    }
-                                                });
-                                            let press_screen = self.screen.clone();
-                                            let on_press: BlockKeyHandler =
-                                                Arc::new(move |key, app| {
-                                                    if let Some(screen) = press_screen.upgrade() {
-                                                        screen.update(app, |screen, cx| {
-                                                            screen.press_timeline_block(key, cx)
-                                                        });
-                                                    }
-                                                });
-                                            let escape_screen = self.screen.clone();
-                                            let on_escape: Arc<dyn Fn(&mut App)> =
-                                                Arc::new(move |app| {
-                                                    if let Some(screen) = escape_screen.upgrade() {
-                                                        screen.update(app, |screen, cx| {
-                                                            screen.clear_timeline_pin(cx)
-                                                        });
-                                                    }
-                                                });
+                                            // handle, mutated inside handlers;
+                                            // the handler Arcs are built once
+                                            // per render above and cloned here.
                                             RenderOnce::render(
                                                 DayTimelineRow {
                                                     timeline: tl.clone(),
                                                     active: self.selection.active().cloned(),
                                                     interaction: TimelineTrackInteraction {
-                                                        element_id: format!(
-                                                            "timeline-track-reports-{}",
-                                                            tl.date
-                                                        )
-                                                        .into(),
+                                                        element_id: self
+                                                            .track_ids
+                                                            .get(&tl.date)
+                                                            .cloned()
+                                                            .unwrap_or_else(|| {
+                                                                format!(
+                                                                    "timeline-track-reports-{}",
+                                                                    tl.date
+                                                                )
+                                                                .into()
+                                                            }),
                                                         bounds: self
                                                             .track_bounds
                                                             .get(&tl.date)
@@ -206,9 +216,10 @@ impl RenderOnce for ReportsView {
                                                             .unwrap_or_else(|| {
                                                                 self.track_focus_fallback.clone()
                                                             }),
-                                                        on_hover,
-                                                        on_press,
-                                                        on_escape,
+                                                        on_hover: on_timeline_hover.clone(),
+                                                        on_leave: on_timeline_leave.clone(),
+                                                        on_press: on_timeline_press.clone(),
+                                                        on_escape: on_timeline_escape.clone(),
                                                     },
                                                 },
                                                 window,

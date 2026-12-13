@@ -182,6 +182,18 @@ pub fn build_day_timeline(
 
     fill_time_gaps(&mut blocks);
 
+    // Hit-testing binary-searches blocks by start and walks effective
+    // ends backwards; both rely on this chronological order (gap
+    // insertion preserves it: each gap starts at its predecessor's end,
+    // strictly before the next block's start).
+    #[cfg(debug_assertions)]
+    debug_assert!(
+        blocks
+            .windows(2)
+            .all(|w| w[0].start <= w[1].start && w[0].end.is_none_or(|end| end <= w[1].start)),
+        "day timeline blocks must be chronological and disjoint by start"
+    );
+
     let now_ms = now.timestamp_millis();
 
     let total_focus_millis: i64 = blocks

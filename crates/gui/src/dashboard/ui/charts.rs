@@ -41,8 +41,13 @@ pub fn new_track_bounds_cell() -> TrackBoundsCell {
 }
 
 /// Track pointer callback: hover/press resolved to a block key
-/// (`None` over a gap / on leave / on a gap press).
+/// (`None` over a gap / on a gap press).
 pub type BlockKeyHandler = Arc<dyn Fn(Option<BlockKey>, &mut App)>;
+
+/// Track mouse-leave callback, scoped to the left track's day so a
+/// stale leave (delivered after the next row's move) cannot clear
+/// another row's preview.
+pub type BlockLeaveHandler = Arc<dyn Fn(chrono::NaiveDate, &mut App)>;
 
 /// Per-track interaction wiring supplied by the owning screen entity:
 /// pointer/key callbacks (events, never invoked during render) plus
@@ -52,6 +57,7 @@ pub struct TimelineTrackInteraction {
     pub bounds: TrackBoundsCell,
     pub focus_handle: FocusHandle,
     pub on_hover: BlockKeyHandler,
+    pub on_leave: BlockLeaveHandler,
     pub on_press: BlockKeyHandler,
     /// Escape key while the track holds focus.
     pub on_escape: Arc<dyn Fn(&mut App)>,
@@ -287,7 +293,8 @@ fn render_timeline_track(
     let hover_timeline = timeline.clone();
     let hover_bounds = interaction.bounds.clone();
     let on_hover = interaction.on_hover.clone();
-    let on_exit = interaction.on_hover.clone();
+    let on_leave = interaction.on_leave.clone();
+    let leave_date = timeline.date;
     let press_timeline = timeline.clone();
     let press_bounds = interaction.bounds.clone();
     let on_press = interaction.on_press.clone();
@@ -317,10 +324,15 @@ fn render_timeline_track(
         // wrapper's bounds coincide with this track's, so the track
         // handler covers the component. Input-modality-independent:
         // Esc (keyboard) must not itself look like a mouse-leave.
+        // The leave is scoped to this track's day: gpui delivers
+        // hover updates in dispatch order per element (and defers
+        // frame-level checks), so a previous row's leave can arrive
+        // after the next row's move set its preview — the scoped
+        // clear leaves that newer preview intact.
         .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
         .on_hover(move |entered, _window, app| {
             if !*entered {
-                on_exit(None, app);
+                on_leave(leave_date, app);
             }
         })
         .on_mouse_down(MouseButton::Left, move |event, _window, app| {
