@@ -445,7 +445,7 @@ async fn do_usage_fetch(
 /// Outcome of a `BridgeStatusChanged` payload patch.
 #[derive(Debug, PartialEq)]
 enum BridgePatch {
-    /// Flag flipped and derived state recomputed; emit the VM.
+    /// Both flag mirrors flipped; emit the VM.
     Applied,
     /// No full fetch has landed yet; caller marks dirty and the
     /// initial fetch reads the truth.
@@ -455,10 +455,14 @@ enum BridgePatch {
 }
 
 /// Bridge-only patch from a `BridgeStatusChanged` payload: flip the
-/// flag and recompute derived state (which mirrors it onto the
-/// ViewModel). The payload is authoritative for `own_uid`, so no
-/// `get_bridge_status` refetch: cheaper, and it cannot resurrect a
-/// superseded flag.
+/// raw flag and its derived mirror on the ViewModel — the only
+/// derived field that reads `bridge_connected` (see
+/// `DashboardViewModel::recompute_derived`). No full recompute: the
+/// pies, top lists, block cards and day timeline are untouched, so
+/// the day timeline's `now` no longer refreshes on a bridge patch
+/// (it refreshes on the next usage fetch). The payload is
+/// authoritative for `own_uid`, so no `get_bridge_status` refetch:
+/// cheaper, and it cannot resurrect a superseded flag.
 fn patch_bridge_connected(
     vm: &mut DashboardViewModel,
     signal_uid: u32,
@@ -468,11 +472,13 @@ fn patch_bridge_connected(
     if signal_uid != own_uid {
         return BridgePatch::ForeignUid;
     }
-    let Some(ref mut data) = vm.data else {
-        return BridgePatch::NoData;
-    };
-    data.bridge_connected = connected;
-    vm.recompute_derived();
+    {
+        let Some(ref mut data) = vm.data else {
+            return BridgePatch::NoData;
+        };
+        data.bridge_connected = connected;
+    }
+    vm.bridge_connected = connected;
     BridgePatch::Applied
 }
 
