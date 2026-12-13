@@ -263,8 +263,9 @@ pub fn spawn_dashboard_flow(
                                 if Tab::Dashboard.is_active(&state.active_tab) {
                                     match repo.get_blocked_domains().await {
                                         Ok(blocked_domains) => {
-                                            if let Some(ref mut data) = current_vm.data {
-                                                data.blocked_domains = blocked_domains;
+                                            if let Some(data_arc) = current_vm.data.as_mut() {
+                                                Arc::make_mut(data_arc).blocked_domains =
+                                                    blocked_domains;
                                                 current_vm.recompute_blocked();
                                                 let _ = vm_tx.send(Some(Arc::new(current_vm.clone())));
                                             }
@@ -281,8 +282,8 @@ pub fn spawn_dashboard_flow(
                                 if Tab::Dashboard.is_active(&state.active_tab) {
                                     match repo.get_blocked_apps().await {
                                         Ok(blocked) => {
-                                            if let Some(ref mut data) = current_vm.data {
-                                                data.blocked = blocked;
+                                            if let Some(data_arc) = current_vm.data.as_mut() {
+                                                Arc::make_mut(data_arc).blocked = blocked;
                                                 current_vm.recompute_blocked();
                                                 let _ = vm_tx.send(Some(Arc::new(current_vm.clone())));
                                             }
@@ -394,7 +395,7 @@ async fn do_full_fetch(
             if fetch_gen != *gen_cnt {
                 return false;
             }
-            vm.data = Some(data);
+            vm.data = Some(Arc::new(data));
             vm.recompute_derived();
             let _ = tx.send(Some(Arc::new(vm.clone())));
             true
@@ -428,9 +429,10 @@ async fn do_usage_fetch(
     if fetch_gen != *gen_cnt {
         return false;
     }
-    let Some(ref mut data) = vm.data else {
+    let Some(data_arc) = vm.data.as_mut() else {
         return false;
     };
+    let data = Arc::make_mut(data_arc);
     data.day_events = usage.day_events;
     data.day_seed = usage.day_seed;
     data.category_summary = usage.category_summary;
@@ -473,10 +475,10 @@ fn patch_bridge_connected(
         return BridgePatch::ForeignUid;
     }
     {
-        let Some(ref mut data) = vm.data else {
+        let Some(data_arc) = vm.data.as_mut() else {
             return BridgePatch::NoData;
         };
-        data.bridge_connected = connected;
+        Arc::make_mut(data_arc).bridge_connected = connected;
     }
     vm.bridge_connected = connected;
     BridgePatch::Applied
@@ -484,6 +486,8 @@ fn patch_bridge_connected(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::{BridgePatch, patch_bridge_connected};
     use crate::dashboard::data::repo::DashboardData;
     use crate::dashboard::domain::DashboardViewModel;
@@ -492,7 +496,7 @@ mod tests {
 
     fn vm_with_data(bridge_connected: bool) -> DashboardViewModel {
         DashboardViewModel {
-            data: Some(DashboardData {
+            data: Some(Arc::new(DashboardData {
                 blocked: Vec::new(),
                 blocked_domains: Vec::new(),
                 bridge_connected,
@@ -504,7 +508,7 @@ mod tests {
                 app_summary: Vec::new(),
                 title_summary: Vec::new(),
                 domain_summary: Vec::new(),
-            }),
+            })),
             ..Default::default()
         }
     }

@@ -8,6 +8,7 @@
 //! generated `total_millis` column) — no GUI-side sorting or aggregation.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use wellbeing_core::{
@@ -32,7 +33,9 @@ impl DashboardViewModel {
     /// Call after a full fetch (daemon reconnect / manual
     /// refresh).  Mutates `day_events` in-place (sorts into timeline order).
     pub fn recompute_derived(&mut self) {
-        let Some(ref mut data) = self.data else {
+        // Cheap Arc clone for reads; derived fields are written on
+        // `self` without holding a borrow into `self.data`.
+        let Some(data) = self.data.clone() else {
             self.clear_derived();
             return;
         };
@@ -70,13 +73,21 @@ impl DashboardViewModel {
         let now = Utc::now();
         let today = now.date_naive();
         let seed = data.day_seed.clone();
-        self.day_timeline = Some(std::sync::Arc::new(build_day_timeline(
-            &mut data.day_events, // sorted in-place — fine, this is VM state
-            today,
-            &app_names,
-            now,
-            seed,
-        )));
+        // Release the local Arc clone so the make_mut below copies only
+        // when a published snapshot still shares the Arc (COW), instead
+        // of deep-cloning on every recompute.
+        drop(data);
+        // build_day_timeline sorts day_events in place.
+        let timeline = self.data.as_mut().map(|data_arc| {
+            Arc::new(build_day_timeline(
+                &mut Arc::make_mut(data_arc).day_events,
+                today,
+                &app_names,
+                now,
+                seed,
+            ))
+        });
+        self.day_timeline = timeline;
         self.date_range = DateRange {
             start: today,
             end: today,
@@ -88,7 +99,9 @@ impl DashboardViewModel {
     /// Call after `app_blocked` signal.  Leaves all other derived
     /// fields untouched (they're still fresh from the last full fetch).
     pub fn recompute_blocked(&mut self) {
-        let Some(ref data) = self.data else { return };
+        let Some(data) = self.data.clone() else {
+            return;
+        };
 
         let app_names: HashMap<String, String> = data
             .app_categories

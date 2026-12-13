@@ -89,9 +89,11 @@ pub struct DayTimeline {
 /// in-place via `recompute_derived()` / `recompute_blocked()`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DashboardViewModel {
-    /// Raw data bundle (like `MutableStateFlow<DashboardData?>` in Kotlin).
+    /// Raw data bundle (like `MutableStateFlow<DashboardData?>` in Kotlin),
+    /// shared behind `Arc` so publishing a VM clone does not deep-clone
+    /// day events/summaries; patch paths use `Arc::make_mut` (COW).
     /// `None` before the first successful fetch.
-    pub data: Option<DashboardData>,
+    pub data: Option<Arc<DashboardData>>,
     pub date_range: DateRange,
     pub pie_app: Vec<Arc<Slice>>,
     pub pie_category: Vec<Arc<Slice>>,
