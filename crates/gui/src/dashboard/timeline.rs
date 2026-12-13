@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use chrono::{DateTime, NaiveDate, Utc};
-use wellbeing_core::{AppClass, DayEventRow, EventType, clock::split_by_utc_day};
+use wellbeing_core::{AppClass, DayEventRow, EventType};
 
 use super::domain::{DayTimeline, HourlyBucket, TimelineBlock, TimelineFragment};
 
@@ -43,25 +43,26 @@ fn fill_time_gaps(blocks: &mut Vec<TimelineBlock>) {
     if blocks.is_empty() {
         return;
     }
-    let mut i = 0;
-    while i < blocks.len() - 1 {
-        if let Some(prev_end) = blocks[i].end {
-            let next_start = blocks[i + 1].start;
+    let mut filled = Vec::with_capacity(blocks.len() * 2 - 1);
+    let mut prev_end: Option<DateTime<Utc>> = None;
+    for block in std::mem::take(blocks) {
+        if let Some(prev_end) = prev_end {
+            let next_start = block.start;
             if prev_end < next_start {
-                let gap = TimelineBlock {
+                filled.push(TimelineBlock {
                     app_class: String::new(),
                     display_name: String::new(),
                     start: prev_end,
                     end: Some(next_start),
                     event_type: EventType::Block,
                     is_gap: true,
-                };
-                blocks.insert(i + 1, gap);
-                i += 1;
+                });
             }
         }
-        i += 1;
+        prev_end = block.end;
+        filled.push(block);
     }
+    *blocks = filled;
 }
 
 /// Build a `DayTimeline` from raw D-Bus event rows for a single day.
@@ -178,8 +179,9 @@ pub fn build_day_timeline(
         });
     }
 
-    blocks.sort_by_key(|b| b.start);
-
+    // Blocks are emitted chronologically: starts are the seed's day_start
+    // followed by Focus timestamps in ASC event order (see precondition
+    // above), so no re-sort is needed.
     fill_time_gaps(&mut blocks);
 
     // Hit-testing binary-searches blocks by start and walks effective
@@ -220,17 +222,16 @@ pub fn build_day_timeline(
 
 /// Intersect `[start_ms, end_ms)` with the UTC day opening at `day_start`.
 ///
-/// Splits cross-midnight intervals via `split_by_utc_day` and keeps only this
-/// day's share, so a block spanning midnight contributes its pre-midnight
+/// Arithmetic clip: a block spanning midnight contributes its pre-midnight
 /// millis here and its post-midnight millis to the next day — never both.
 fn day_segment(start_ms: i64, end_ms: i64, day_start: i64) -> Option<(i64, i64)> {
-    for (seg_day, dur) in split_by_utc_day(start_ms, end_ms) {
-        if seg_day == day_start {
-            let seg_start = start_ms.max(day_start);
-            return Some((seg_start, seg_start + dur));
-        }
+    let seg_start = start_ms.max(day_start);
+    let seg_end = end_ms.min(day_start + 86_400_000);
+    if seg_start < seg_end {
+        Some((seg_start, seg_end))
+    } else {
+        None
     }
-    None
 }
 
 /// Build 24 hourly buckets from a `DayTimeline`.
@@ -256,18 +257,8 @@ pub fn compute_hourly_buckets(timeline: &DayTimeline, now: DateTime<Utc>) -> Vec
 
     let now_ms = now.timestamp_millis();
 
-    let hour_starts: Vec<i64> = (0..24)
-        .map(|h| {
-            timeline
-                .date
-                .and_hms_opt(h, 0, 0)
-                .unwrap()
-                .and_utc()
-                .timestamp_millis()
-        })
-        .collect();
-
-    let day_start = hour_starts[0];
+    let (day_start, _) = day_bounds_ms(timeline.date);
+    let hour_starts: Vec<i64> = (0..24).map(|h| day_start + h * 3_600_000).collect();
 
     for block in &timeline.blocks {
         let start_ms = block.start.timestamp_millis();
@@ -285,6 +276,9 @@ pub fn compute_hourly_buckets(timeline: &DayTimeline, now: DateTime<Utc>) -> Vec
 
         let start_hour = (((start_ms - day_start) / 3_600_000) % 24).max(0) as usize;
         let end_hour = (((end_ms - 1 - day_start) / 3_600_000).clamp(0, 23)) as usize;
+
+        // Resolved once per block; each hour fragment paints it directly.
+        let color = crate::theme::color_from_str(&block.app_class);
 
         for h in start_hour..=end_hour {
             let actual_hour_start = hour_starts[h];
@@ -305,8 +299,7 @@ pub fn compute_hourly_buckets(timeline: &DayTimeline, now: DateTime<Utc>) -> Vec
             buckets[h].fragments.push(TimelineFragment {
                 app_class: block.app_class.clone(),
                 display_name: block.display_name.clone(),
-                // Resolved once at build; rendering paints it directly.
-                color: crate::theme::color_from_str(&block.app_class),
+                color,
                 millis,
                 is_gap: block.is_gap,
                 start_offset,
