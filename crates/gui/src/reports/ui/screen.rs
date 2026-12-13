@@ -62,11 +62,11 @@ pub struct ReportsScreen {
     /// Rebuilt on sync, retaining cells for days that stay in scope.
     track_bounds: Rc<HashMap<chrono::NaiveDate, TrackBoundsCell>>,
     /// Per-day track focus handles (Escape clears the pin).
-    track_focus: Arc<HashMap<chrono::NaiveDate, FocusHandle>>,
+    track_focus: Rc<HashMap<chrono::NaiveDate, FocusHandle>>,
     /// Per-day track element ids, built once when a day enters scope
     /// (retained like the bounds/focus maps) so render clones a
     /// `SharedString` instead of formatting per row per render.
-    track_ids: Arc<HashMap<chrono::NaiveDate, SharedString>>,
+    track_ids: Rc<HashMap<chrono::NaiveDate, SharedString>>,
     /// Focus fallback for a row whose day has no handle yet (rows only
     /// render after a sync, which populates `track_focus`).
     track_focus_fallback: FocusHandle,
@@ -130,8 +130,8 @@ impl ReportsScreen {
             reports_refresh_tx,
             selection: IntervalSelection::default(),
             track_bounds: Rc::new(HashMap::new()),
-            track_focus: Arc::new(HashMap::new()),
-            track_ids: Arc::new(HashMap::new()),
+            track_focus: Rc::new(HashMap::new()),
+            track_ids: Rc::new(HashMap::new()),
             track_focus_fallback: cx.focus_handle(),
             _vm_task,
         }
@@ -317,8 +317,8 @@ impl ReportsScreen {
         // COW: a map clones only if a previous render tree still
         // shares its handle; retained cells/handles/ids carry over.
         let track_bounds = Rc::make_mut(&mut self.track_bounds);
-        let track_focus = Arc::make_mut(&mut self.track_focus);
-        let track_ids = Arc::make_mut(&mut self.track_ids);
+        let track_focus = Rc::make_mut(&mut self.track_focus);
+        let track_ids = Rc::make_mut(&mut self.track_ids);
         track_bounds.retain(|date, _| dates.contains(date));
         track_focus.retain(|date, _| dates.contains(date));
         track_ids.retain(|date, _| dates.contains(date));

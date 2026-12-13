@@ -51,8 +51,8 @@ pub struct ReportsView {
     pub screen: WeakEntity<ReportsScreen>,
     pub selection: IntervalSelection,
     pub track_bounds: Rc<HashMap<chrono::NaiveDate, TrackBoundsCell>>,
-    pub track_focus: Arc<HashMap<chrono::NaiveDate, FocusHandle>>,
-    pub track_ids: Arc<HashMap<chrono::NaiveDate, SharedString>>,
+    pub track_focus: Rc<HashMap<chrono::NaiveDate, FocusHandle>>,
+    pub track_ids: Rc<HashMap<chrono::NaiveDate, SharedString>>,
     pub track_focus_fallback: FocusHandle,
 }
 
