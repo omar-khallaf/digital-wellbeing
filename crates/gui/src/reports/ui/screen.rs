@@ -12,6 +12,7 @@
 //!
 //! [`ReportsViewModel`]: crate::reports::ReportsViewModel
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::prelude::*;
@@ -58,13 +59,13 @@ pub struct ReportsScreen {
     selection: IntervalSelection,
     /// Per-day last painted track bounds for pointer hit-testing.
     /// Rebuilt on sync, retaining cells for days that stay in scope.
-    track_bounds: std::collections::HashMap<chrono::NaiveDate, TrackBoundsCell>,
+    track_bounds: Rc<std::collections::HashMap<chrono::NaiveDate, TrackBoundsCell>>,
     /// Per-day track focus handles (Escape clears the pin).
-    track_focus: std::collections::HashMap<chrono::NaiveDate, FocusHandle>,
+    track_focus: Arc<std::collections::HashMap<chrono::NaiveDate, FocusHandle>>,
     /// Per-day track element ids, built once when a day enters scope
     /// (retained like the bounds/focus maps) so render clones a
     /// `SharedString` instead of formatting per row per render.
-    track_ids: std::collections::HashMap<chrono::NaiveDate, SharedString>,
+    track_ids: Arc<std::collections::HashMap<chrono::NaiveDate, SharedString>>,
     /// Focus fallback for a row whose day has no handle yet (rows only
     /// render after a sync, which populates `track_focus`).
     track_focus_fallback: FocusHandle,
@@ -127,9 +128,9 @@ impl ReportsScreen {
             selected_range,
             reports_refresh_tx,
             selection: IntervalSelection::default(),
-            track_bounds: std::collections::HashMap::new(),
-            track_focus: std::collections::HashMap::new(),
-            track_ids: std::collections::HashMap::new(),
+            track_bounds: Rc::new(std::collections::HashMap::new()),
+            track_focus: Arc::new(std::collections::HashMap::new()),
+            track_ids: Arc::new(std::collections::HashMap::new()),
             track_focus_fallback: cx.focus_handle(),
             _vm_task,
         }
@@ -312,17 +313,20 @@ impl ReportsScreen {
         // days staying in scope (painted bounds survive a refresh),
         // drop departed days, create fresh state for new days.
         let dates: Vec<chrono::NaiveDate> = vm.day_timelines.iter().map(|tl| tl.date).collect();
-        self.track_bounds.retain(|date, _| dates.contains(date));
-        self.track_focus.retain(|date, _| dates.contains(date));
-        self.track_ids.retain(|date, _| dates.contains(date));
+        // COW: a map clones only if a previous render tree still
+        // shares its handle; retained cells/handles/ids carry over.
+        let track_bounds = Rc::make_mut(&mut self.track_bounds);
+        let track_focus = Arc::make_mut(&mut self.track_focus);
+        let track_ids = Arc::make_mut(&mut self.track_ids);
+        track_bounds.retain(|date, _| dates.contains(date));
+        track_focus.retain(|date, _| dates.contains(date));
+        track_ids.retain(|date, _| dates.contains(date));
         for date in dates {
-            self.track_bounds
+            track_bounds
                 .entry(date)
                 .or_insert_with(new_track_bounds_cell);
-            self.track_focus
-                .entry(date)
-                .or_insert_with(|| cx.focus_handle());
-            self.track_ids
+            track_focus.entry(date).or_insert_with(|| cx.focus_handle());
+            track_ids
                 .entry(date)
                 .or_insert_with(|| SharedString::from(format!("timeline-track-reports-{date}")));
         }
