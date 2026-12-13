@@ -2,6 +2,7 @@
 //! Types defined here so both screens use the same data structures.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -415,14 +416,13 @@ impl<T: HasBarData + Clone + 'static> DailyBarChartView<T> {
     /// replaced before the next paint recorded it).
     fn painted_bars(&self) -> Vec<Option<PaintedBar>> {
         let recorded = self.centres.borrow();
+        let mut by_date: HashMap<NaiveDate, PaintedBar> = HashMap::with_capacity(recorded.len());
+        for (date, left, centre) in recorded.iter() {
+            by_date.entry(*date).or_insert((*left, *centre));
+        }
         self.data
             .iter()
-            .map(|datum| {
-                recorded
-                    .iter()
-                    .find(|(date, _, _)| *date == datum.date())
-                    .map(|(_, left, centre)| (*left, *centre))
-            })
+            .map(|datum| by_date.get(&datum.date()).copied())
             .collect()
     }
 
