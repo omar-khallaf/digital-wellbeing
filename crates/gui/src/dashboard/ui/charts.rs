@@ -463,7 +463,7 @@ impl RenderOnce for DayTimelineRow {
                     .flex_shrink_0()
                     .text_xs()
                     .text_color(theme::text_label(cx))
-                    .child(self.timeline.date.format("%Y-%m-%d").to_string()),
+                    .child(day_label.clone()),
             )
             .child(div().flex_1().min_w_0().child(render_timeline_track(
                 window,

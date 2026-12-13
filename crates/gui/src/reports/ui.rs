@@ -105,6 +105,12 @@ impl RenderOnce for ReportsView {
             }
         });
 
+        // Hoisted once: only the row whose date matches the active key
+        // clones it; DayTimelineRow's track render ignores foreign-date
+        // keys (date filter in dashboard/ui/charts.rs), so non-matching
+        // rows receive the same `None` they would have filtered to.
+        let active = self.selection.active();
+
         v_flex()
             .gap_4()
             .child(
@@ -191,7 +197,9 @@ impl RenderOnce for ReportsView {
                                             RenderOnce::render(
                                                 DayTimelineRow {
                                                     timeline: tl.clone(),
-                                                    active: self.selection.active().cloned(),
+                                                    active: active
+                                                        .filter(|key| key.date == tl.date)
+                                                        .cloned(),
                                                     interaction: TimelineTrackInteraction {
                                                         element_id: self
                                                             .track_ids
