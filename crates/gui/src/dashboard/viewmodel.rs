@@ -153,6 +153,35 @@ pub fn build_domain_block_cards(blocked: &[BlockedDomainEntry]) -> Vec<DomainBlo
 // Pure computation helpers (unchanged)
 // ---------------------------------------------------------------------------
 
+/// Largest number of named slices per pie; the remainder aggregates
+/// into one "Other" slice so slice counts (and per-paint work) stay
+/// bounded regardless of how many apps/categories exist.
+const MAX_PIE_SLICES: usize = 8;
+
+/// Tail share past [`MAX_PIE_SLICES`] of `total`, as a percentage.
+/// Callers pass the tail's `total_millis` values (input order) so the
+/// "Other" percentage is computed arithmetically from millis instead
+/// of materializing tail slices.
+fn tail_percentage(tail_millis: impl Iterator<Item = f64>, total: f64) -> f64 {
+    tail_millis.sum::<f64>() / total * 100.0
+}
+
+/// Append the trailing "Other" slice when `other_percentage` is
+/// `Some` (input had a tail past [`MAX_PIE_SLICES`]). `slices` holds
+/// only the first [`MAX_PIE_SLICES`] entries, in input order.
+fn cap_slices(mut slices: Vec<Slice>, other_percentage: Option<f64>) -> Vec<Slice> {
+    if let Some(percentage) = other_percentage {
+        slices.push(Slice {
+            app_class: "Other".into(),
+            display_name: "Other".into(),
+            color_hsla: None,
+            percentage,
+            other: true,
+        });
+    }
+    slices
+}
+
 fn build_app_slices(
     app_summary: &[AppUsageSummary],
     app_categories: &[AppCategoryRow],
@@ -171,54 +200,38 @@ fn build_app_slices(
         .map(|ac| (ac.app_class.as_str(), ac.display_name.as_str()))
         .collect();
 
-    let mut slices: Vec<Slice> = app_summary
-        .iter()
-        .map(|s| {
-            let app_class = s.app_class.as_ref().to_string();
-            let display_name = meta
-                .get(app_class.as_str())
-                .copied()
-                .unwrap_or(&app_class)
-                .to_string();
-            Slice {
-                percentage: (s.total_millis as f64 / total) * 100.0,
-                app_class,
-                display_name,
-                color_hsla: None,
-                other: false,
-            }
-        })
-        .collect();
+    // Input is pre-sorted by total_millis DESC (daemon SQL
+    // `ORDER BY total DESC`), and percentage is monotonic in
+    // total_millis under the common `total` denominator, so the first
+    // MAX_PIE_SLICES entries are the top slices — equal totals keep
+    // input order.
+    let mut slices: Vec<Slice> = Vec::with_capacity(app_summary.len().min(MAX_PIE_SLICES));
+    slices.extend(app_summary.iter().take(MAX_PIE_SLICES).map(|s| {
+        let app_class = s.app_class.as_ref().to_string();
+        let display_name = meta
+            .get(app_class.as_str())
+            .copied()
+            .unwrap_or(&app_class)
+            .to_string();
+        Slice {
+            percentage: (s.total_millis as f64 / total) * 100.0,
+            app_class,
+            display_name,
+            color_hsla: None,
+            other: false,
+        }
+    }));
 
-    slices.sort_by(|a, b| {
-        b.percentage
-            .partial_cmp(&a.percentage)
-            .unwrap_or(std::cmp::Ordering::Equal)
+    let other = (app_summary.len() > MAX_PIE_SLICES).then(|| {
+        tail_percentage(
+            app_summary
+                .iter()
+                .skip(MAX_PIE_SLICES)
+                .map(|s| s.total_millis as f64),
+            total,
+        )
     });
-    cap_slices(slices)
-}
-
-/// Largest number of named slices per pie; the remainder aggregates
-/// into one "Other" slice so slice counts (and per-paint work) stay
-/// bounded regardless of how many apps/categories exist.
-const MAX_PIE_SLICES: usize = 8;
-
-/// Cap `slices` (pre-sorted by percentage DESC) at [`MAX_PIE_SLICES`],
-/// folding the tail into a single trailing "Other" slice whose
-/// percentage is the tail sum (totals still sum to ~100).
-fn cap_slices(mut slices: Vec<Slice>) -> Vec<Slice> {
-    if slices.len() <= MAX_PIE_SLICES {
-        return slices;
-    }
-    let percentage: f64 = slices.drain(MAX_PIE_SLICES..).map(|s| s.percentage).sum();
-    slices.push(Slice {
-        app_class: "Other".into(),
-        display_name: "Other".into(),
-        color_hsla: None,
-        percentage,
-        other: true,
-    });
-    slices
+    cap_slices(slices, other)
 }
 
 fn build_category_slices(
@@ -236,30 +249,34 @@ fn build_category_slices(
 
     let cat_color: HashMap<&str, &str> = categories.iter().map(|c| (c.name(), c.color())).collect();
 
-    let mut slices: Vec<Slice> = category_summary
-        .iter()
-        .map(|s| {
-            let cat_name = s.category.name();
-            let color = cat_color
-                .get(cat_name)
-                .map(|c| c.to_string())
-                .unwrap_or_default();
-            Slice {
-                percentage: (s.total_millis as f64 / total) * 100.0,
-                app_class: cat_name.to_owned(),
-                display_name: cat_name.to_owned(),
-                color_hsla: crate::theme::parse_hex(&color),
-                other: false,
-            }
-        })
-        .collect();
+    // Pre-sorted by total_millis DESC in daemon SQL (see
+    // build_app_slices): take the first MAX_PIE_SLICES in input order.
+    let mut slices: Vec<Slice> = Vec::with_capacity(category_summary.len().min(MAX_PIE_SLICES));
+    slices.extend(category_summary.iter().take(MAX_PIE_SLICES).map(|s| {
+        let cat_name = s.category.name();
+        let color = cat_color
+            .get(cat_name)
+            .map(|c| c.to_string())
+            .unwrap_or_default();
+        Slice {
+            percentage: (s.total_millis as f64 / total) * 100.0,
+            app_class: cat_name.to_owned(),
+            display_name: cat_name.to_owned(),
+            color_hsla: crate::theme::parse_hex(&color),
+            other: false,
+        }
+    }));
 
-    slices.sort_by(|a, b| {
-        b.percentage
-            .partial_cmp(&a.percentage)
-            .unwrap_or(std::cmp::Ordering::Equal)
+    let other = (category_summary.len() > MAX_PIE_SLICES).then(|| {
+        tail_percentage(
+            category_summary
+                .iter()
+                .skip(MAX_PIE_SLICES)
+                .map(|s| s.total_millis as f64),
+            total,
+        )
     });
-    cap_slices(slices)
+    cap_slices(slices, other)
 }
 
 fn build_domain_slices(domain_summary: &[DomainUsageSummary]) -> Vec<Slice> {
@@ -272,26 +289,30 @@ fn build_domain_slices(domain_summary: &[DomainUsageSummary]) -> Vec<Slice> {
         return Vec::new();
     }
 
-    let mut slices: Vec<Slice> = domain_summary
-        .iter()
-        .map(|s| {
-            let domain = s.domain.to_string();
-            Slice {
-                percentage: (s.total_millis as f64 / total) * 100.0,
-                app_class: domain.clone(),
-                display_name: domain,
-                color_hsla: None,
-                other: false,
-            }
-        })
-        .collect();
+    // Pre-sorted by total_millis DESC in daemon SQL (see
+    // build_app_slices): take the first MAX_PIE_SLICES in input order.
+    let mut slices: Vec<Slice> = Vec::with_capacity(domain_summary.len().min(MAX_PIE_SLICES));
+    slices.extend(domain_summary.iter().take(MAX_PIE_SLICES).map(|s| {
+        let domain = s.domain.to_string();
+        Slice {
+            percentage: (s.total_millis as f64 / total) * 100.0,
+            app_class: domain.clone(),
+            display_name: domain,
+            color_hsla: None,
+            other: false,
+        }
+    }));
 
-    slices.sort_by(|a, b| {
-        b.percentage
-            .partial_cmp(&a.percentage)
-            .unwrap_or(std::cmp::Ordering::Equal)
+    let other = (domain_summary.len() > MAX_PIE_SLICES).then(|| {
+        tail_percentage(
+            domain_summary
+                .iter()
+                .skip(MAX_PIE_SLICES)
+                .map(|s| s.total_millis as f64),
+            total,
+        )
     });
-    cap_slices(slices)
+    cap_slices(slices, other)
 }
 
 /// Build top-10 apps from pre-aggregated, pre-sorted daemon data.
@@ -582,5 +603,79 @@ mod tests {
         let zero = vec![domain_summary(0, "zero.com")];
         assert!(build_domain_slices(&zero).is_empty());
         assert!(build_top_domains_from_summary(&zero).is_empty());
+    }
+
+    // Given a pre-sorted (total_millis DESC) summary of 20 apps
+    // When app slices are built
+    // Then there are 9 slices, "Other" equals the tail share of total
+    // millis within 1e-9, and percentages sum to ~100.
+    #[test]
+    fn app_slices_presorted_tail_is_arithmetic_share() {
+        let summary: Vec<AppUsageSummary> = (0..20)
+            .map(|i| app_summary(((20 - i) * 100) as i64, &format!("app{i}")))
+            .collect();
+        let total: f64 = summary.iter().map(|s| s.total_millis as f64).sum();
+        let tail: f64 = summary[8..].iter().map(|s| s.total_millis as f64).sum();
+
+        let slices = build_app_slices(&summary, &[]);
+
+        assert_eq!(slices.len(), 9);
+        assert_eq!(slices[8].app_class, "Other");
+        assert_eq!(slices[8].display_name, "Other");
+        assert!((slices[8].percentage - tail / total * 100.0).abs() < 1e-9);
+        let sum: f64 = slices.iter().map(|s| s.percentage).sum();
+        assert!((sum - 100.0).abs() < 1e-9, "percentages sum to {sum}");
+        assert_eq!(slices[0].app_class, "app0");
+        assert_eq!(slices[7].app_class, "app7");
+    }
+
+    // Given 10 domains with equal totals, in input order
+    // When domain slices are built
+    // Then the first 8 keep input order (stable-sort tie behavior)
+    // and the last two fold into "Other" at 20%.
+    #[test]
+    fn domain_slices_equal_totals_keep_input_order() {
+        let summary: Vec<DomainUsageSummary> = (0..10)
+            .map(|i| domain_summary(100, &format!("host{i}.com")))
+            .collect();
+
+        let slices = build_domain_slices(&summary);
+
+        assert_eq!(slices.len(), 9);
+        for (i, s) in slices[..8].iter().enumerate() {
+            assert_eq!(s.app_class, format!("host{i}.com"));
+        }
+        assert!(slices[8].other);
+        assert!((slices[8].percentage - 20.0).abs() < 1e-9);
+    }
+
+    // Given more category rows than the pie cap, pre-sorted DESC
+    // When category slices are built (categories repeat: only 7 exist)
+    // Then only the top 8 appear plus one aggregated "Other" slice and
+    // percentages still sum to ~100.
+    #[test]
+    fn category_slices_cap_at_top_eight_plus_other() {
+        let summary: Vec<CategoryUsageSummary> = (0..10)
+            .map(|i| CategoryUsageSummary {
+                category: Category::ALL[i % Category::ALL.len()],
+                total_millis: ((10 - i) * 100) as i64,
+            })
+            .collect();
+
+        let slices = build_category_slices(&summary, &Category::ALL);
+
+        assert_eq!(slices.len(), 9);
+        // Top slice is Productivity with its static hex color parsed.
+        assert_eq!(slices[0].app_class, "Productivity");
+        assert_eq!(
+            slices[0].color_hsla,
+            crate::theme::parse_hex(Category::Productivity.color())
+        );
+        assert_eq!(slices[8].display_name, "Other");
+        assert!(slices[8].other);
+        let sum: f64 = slices.iter().map(|s| s.percentage).sum();
+        assert!((sum - 100.0).abs() < 0.001, "percentages sum to {sum}");
+        let expected_other = (200.0 + 100.0) / 5500.0 * 100.0;
+        assert!((slices[8].percentage - expected_other).abs() < 0.001);
     }
 }
