@@ -22,6 +22,9 @@ export default defineBackground({
     let focusedWindowId = browser.windows.WINDOW_ID_NONE;
     const activeTabPerWindow = new Map();
     let lastReported = null;
+    // True once an unfocus has been sent for the current episode in
+    // which no browser window is focused; reset on any focus send.
+    let unfocusReported = false;
     const blockedHosts = new Map();
     let reconnectAttempt = 0;
     let reconnectTimer = null;
@@ -62,6 +65,10 @@ export default defineBackground({
       browser.action.setTitle({ title: 'Digital Wellbeing — domain tracking' });
     }
 
+    function sendUnfocus(tabId, windowId) {
+      sendToBridge({ type: 'unfocus', tabId, windowId });
+    }
+
     function reportForeground() {
       const entry = activeTabPerWindow.get(focusedWindowId);
       const host = entry ? entry.host : null;
@@ -70,14 +77,42 @@ export default defineBackground({
       if (lastReported && lastReported.host === host && lastReported.tabId === tabId) return;
       if (!lastReported && !host) return;
       if (lastReported) {
-        sendToBridge({ type: 'unfocus', tabId: lastReported.tabId, windowId: lastReported.windowId });
+        sendUnfocus(lastReported.tabId, lastReported.windowId);
       }
       if (host) {
         sendToBridge({ type: 'focus', domain: host, tabId, windowId });
         lastReported = { host, tabId, windowId };
+        unfocusReported = false;
       } else {
         lastReported = null;
       }
+    }
+
+    // Send exactly one unfocus per focus→unfocus episode, even when
+    // lastReported is gone (MV3 restart / reconnect). The bridge
+    // prefers its tracked tab, so fallback ids are safe. If no ids
+    // are resolvable, leave the flag clear so a later event retries.
+    function reportBrowserUnfocus(fallbackTabId, fallbackWindowId) {
+      if (unfocusReported) return;
+      let tabId;
+      let windowId;
+      if (lastReported) {
+        tabId = lastReported.tabId;
+        windowId = lastReported.windowId;
+      } else if (fallbackTabId !== undefined && fallbackWindowId !== undefined) {
+        tabId = fallbackTabId;
+        windowId = fallbackWindowId;
+      } else {
+        const first = activeTabPerWindow.entries().next().value;
+        if (first) {
+          windowId = first[0];
+          tabId = first[1].tabId;
+        }
+      }
+      if (tabId === undefined || windowId === undefined) return;
+      sendUnfocus(tabId, windowId);
+      lastReported = null;
+      unfocusReported = true;
     }
 
     function storeActiveTab(tab) {
@@ -144,6 +179,7 @@ export default defineBackground({
       const windows = await browser.windows.getAll({ populate: false });
       const focused = windows.find((c) => c.focused);
       focusedWindowId = focused ? focused.id : browser.windows.WINDOW_ID_NONE;
+      if (focused) unfocusReported = false;
     }
 
     function scheduleReconnect() {
@@ -173,7 +209,14 @@ export default defineBackground({
       // reports daemon_status true on this port.
       setBadgeDisconnected();
       lastReported = null;
-      reportForeground();
+      // A new port may talk to a new bridge process with stale or
+      // missing state, so re-report the current focus episode.
+      unfocusReported = false;
+      if (focusedWindowId === browser.windows.WINDOW_ID_NONE) {
+        reportBrowserUnfocus();
+      } else {
+        reportForeground();
+      }
       port.onMessage.addListener((message) => {
         if (!message) return;
         if (message.type === 'daemon_status') {
@@ -219,14 +262,17 @@ export default defineBackground({
 
     browser.windows.onFocusChanged.addListener(async (windowId) => {
       focusedWindowId = windowId;
-      if (windowId !== browser.windows.WINDOW_ID_NONE) {
-        const entry = activeTabPerWindow.get(windowId);
-        if (entry) {
-          await refreshTabById(entry.tabId, windowId);
-        } else {
-          const active = await browser.tabs.query({ active: true, windowId });
-          for (const tab of active) await refreshTabById(tab.id, windowId);
-        }
+      if (windowId === browser.windows.WINDOW_ID_NONE) {
+        reportBrowserUnfocus();
+        return;
+      }
+      unfocusReported = false;
+      const entry = activeTabPerWindow.get(windowId);
+      if (entry) {
+        await refreshTabById(entry.tabId, windowId);
+      } else {
+        const active = await browser.tabs.query({ active: true, windowId });
+        for (const tab of active) await refreshTabById(tab.id, windowId);
       }
       reportForeground();
     });
@@ -237,8 +283,43 @@ export default defineBackground({
       reportForeground();
     });
 
-    browser.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (!message) return;
+      // Secondary signal (content-script window blur/focus); the
+      // windows.onFocusChanged path above stays primary and the
+      // unfocusReported flag prevents double-sends.
+      if (message.type === 'wellbeing_window_blur') {
+        const tab = sender && sender.tab;
+        if (!tab || tab.id === undefined || tab.windowId === undefined) return;
+        const isLastReportedTab = lastReported !== null && lastReported.tabId === tab.id;
+        const entry = activeTabPerWindow.get(tab.windowId);
+        const isActiveTab = entry !== undefined && entry.tabId === tab.id;
+        if (!isLastReportedTab && !isActiveTab) return;
+        focusedWindowId = browser.windows.WINDOW_ID_NONE;
+        reportBrowserUnfocus(tab.id, tab.windowId);
+        return;
+      }
+      if (message.type === 'wellbeing_window_focus') {
+        if (focusedWindowId !== browser.windows.WINDOW_ID_NONE) return;
+        (async () => {
+          const windows = await browser.windows.getAll({ populate: false });
+          const focused = windows.find((c) => c.focused);
+          if (!focused || focused.id === undefined) return;
+          focusedWindowId = focused.id;
+          unfocusReported = false;
+          const entry = activeTabPerWindow.get(focusedWindowId);
+          if (entry) {
+            await refreshTabById(entry.tabId, focusedWindowId);
+          } else {
+            const active = await browser.tabs.query({ active: true, windowId: focusedWindowId });
+            for (const tab of active) await refreshTabById(tab.id, focusedWindowId);
+          }
+          reportForeground();
+        })().catch((error) =>
+          console.warn('Digital Wellbeing: window focus handling failed', error),
+        );
+        return;
+      }
       if (message.type === 'get_block_state') {
         const blocked = blockedHosts.get(message.host);
         if (blocked) {

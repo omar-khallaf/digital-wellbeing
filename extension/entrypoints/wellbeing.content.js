@@ -144,6 +144,16 @@ export default defineContentScript({
       else if (message.type === 'remove_block') removeBlock();
     });
 
+    // Secondary browser-focus signal: covers platforms where
+    // windows.onFocusChanged(WINDOW_ID_NONE) is missed. The
+    // background deduplicates against that primary path.
+    window.addEventListener('blur', () => {
+      browser.runtime.sendMessage({ type: 'wellbeing_window_blur' }).catch(() => {});
+    });
+    window.addEventListener('focus', () => {
+      browser.runtime.sendMessage({ type: 'wellbeing_window_focus' }).catch(() => {});
+    });
+
     async function pullBlockState() {
       try {
         const response = await browser.runtime.sendMessage({
