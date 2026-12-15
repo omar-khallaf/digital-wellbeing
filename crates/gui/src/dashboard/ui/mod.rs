@@ -15,7 +15,6 @@ use gpui::Axis;
 use gpui::prelude::*;
 use gpui::px;
 use gpui::*;
-use gpui_component::ActiveTheme;
 use gpui_component::list::ListState;
 use gpui_component::scroll::ScrollableMask;
 use gpui_component::{h_flex, v_flex};
@@ -213,30 +212,12 @@ impl RenderOnce for DashboardView {
                 RenderOnce::render(
                     Card {
                         title: Some("Day Timeline".into()),
-                        // Cached at the definite height of
-                        // `DayTimelineChart`: track px(48) + `gap_1` +
-                        // markers px(40). `gap_1` is `rems(0.25)`
-                        // (gpui-macros 0.3.0 `styles.rs` `box_style_suffixes`,
-                        // suffix "1" -> `rems(0.25)`, "4px (0.25rem)"), and
-                        // rem size at layout is the theme font size
-                        // (gpui-kit `root.rs` `RootPlugin::prepare` calls
-                        // `window.set_rem_size(cx.theme().font_size)`), so
-                        // the height is `88 + 0.25 * font_size`; reading
-                        // `font_size` live keeps it exact, and a font-size
-                        // change alters the cached bounds, invalidating
-                        // the cache. The empty state (~52px: `py(sp::LG)`
-                        // top+bottom + one text line) fits under this
-                        // height, so it is not clipped.
-                        children: vec![
-                            self.timeline_view
-                                .clone()
-                                .cached(
-                                    StyleRefinement::default()
-                                        .w_full()
-                                        .h(px(88. + 0.25 * cx.theme().font_size.as_f32())),
-                                )
-                                .into_any_element(),
-                        ],
+                        // Plain embed: the cached embed collapsed the
+                        // track width inside GroupBox (observed live;
+                        // root cause unverified — the style-only layout
+                        // node apparently resolved `w_full` against an
+                        // indefinite parent width).
+                        children: vec![self.timeline_view.clone().into_any_element()],
                     },
                     window,
                     cx,

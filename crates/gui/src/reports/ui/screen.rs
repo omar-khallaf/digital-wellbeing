@@ -187,9 +187,9 @@ impl ReportsScreen {
             state.delegate_mut().items = entries;
         });
 
-        // The daily-bar embed is `.cached()` at a definite tier
-        // height, so its entity must be notified whenever the pushed
-        // data actually changes — and only then.
+        // The daily-bar embed is a plain entity embed, so its entity
+        // is notified whenever the pushed data actually changes —
+        // and only then.
         let data = vm.bar_chart.clone();
         self.daily_bar_view.update(cx, |state, cx| {
             if state.data != data {

@@ -168,24 +168,11 @@ impl RenderOnce for ReportsView {
                     Card {
                         title: Some("Daily Screen Time".into()),
                         children: vec![
-                            // Definite tier height in the plot branches,
-                            // so the chart subtree is cached until its
-                            // entity notifies (data or hover) or its
-                            // bounds change. The empty-data branch renders
-                            // a content-height EmptyState, so it stays
-                            // uncached (measured height, as before).
-                            if self.vm.bar_chart.is_empty() {
-                                self.daily_bar_view.clone().into_any_element()
-                            } else {
-                                self.daily_bar_view
-                                    .clone()
-                                    .cached(
-                                        StyleRefinement::default()
-                                            .w_full()
-                                            .h(px(tier.daily_bar_height_px())),
-                                    )
-                                    .into_any_element()
-                            },
+                            // Plain embed: the cached
+                            // embed collapsed the day-timeline track
+                            // width inside GroupBox on the dashboard
+                            // (observed live; root cause unverified).
+                            self.daily_bar_view.clone().into_any_element(),
                         ],
                     },
                     window,
