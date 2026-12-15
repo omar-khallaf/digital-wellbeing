@@ -170,41 +170,6 @@ impl RenderOnce for Sidebar {
                         icons,
                     ))
                     .child({
-                        // Kit `SidebarToggleButton` wraps a ghost small
-                        // `Button` but exposes no width/style API, so the
-                        // full-width expanded row is built from that same
-                        // kit Button directly.
-                        let collapse_button = Button::new("collapse")
-                            .custom(sidebar_hover_variant(cx))
-                            .small();
-                        let collapse_button = if icons {
-                            collapse_button
-                                .icon(Icon::new(IconName::PanelLeftOpen).size_4())
-                                .accessibility_label("Expand sidebar")
-                        } else {
-                            collapse_button
-                                .w_full()
-                                .px_0()
-                                .accessibility_label("Collapse sidebar")
-                                .child(
-                                    h_flex()
-                                        .w_full()
-                                        .items_center()
-                                        .child(Icon::new(IconName::PanelLeftClose).size_4()),
-                                )
-                        };
-                        let collapse_button = collapse_button.on_click(move |_, window, app| {
-                            let width = window.viewport_size().width.as_f32();
-                            toggle_entity
-                                .update(app, |this, cx| this.toggle_sidebar_pin(width, cx));
-                        });
-                        h_flex()
-                            .w_full()
-                            .when(icons, |el| el.justify_center())
-                            .child(collapse_button)
-                            .into_any_element()
-                    })
-                    .child({
                         let theme_preference = self.theme_preference;
                         // The component `IconName` subset has no Monitor
                         // variant; the full assets catalog does.
@@ -246,6 +211,41 @@ impl RenderOnce for Sidebar {
                             .w_full()
                             .when(icons, |el| el.justify_center())
                             .child(theme_button)
+                            .into_any_element()
+                    })
+                    .child({
+                        // Kit `SidebarToggleButton` wraps a ghost small
+                        // `Button` but exposes no width/style API, so the
+                        // full-width expanded row is built from that same
+                        // kit Button directly.
+                        let collapse_button = Button::new("collapse")
+                            .custom(sidebar_hover_variant(cx))
+                            .small();
+                        let collapse_button = if icons {
+                            collapse_button
+                                .icon(Icon::new(IconName::PanelLeftOpen).size_4())
+                                .accessibility_label("Expand sidebar")
+                        } else {
+                            collapse_button
+                                .w_full()
+                                .px_0()
+                                .accessibility_label("Collapse sidebar")
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .items_center()
+                                        .child(Icon::new(IconName::PanelLeftClose).size_4()),
+                                )
+                        };
+                        let collapse_button = collapse_button.on_click(move |_, window, app| {
+                            let width = window.viewport_size().width.as_f32();
+                            toggle_entity
+                                .update(app, |this, cx| this.toggle_sidebar_pin(width, cx));
+                        });
+                        h_flex()
+                            .w_full()
+                            .when(icons, |el| el.justify_center())
+                            .child(collapse_button)
                             .into_any_element()
                     }),
             )
