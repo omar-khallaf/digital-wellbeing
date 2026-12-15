@@ -9,7 +9,7 @@
 //! events outside render — they resolve the pointer x against the last
 //! painted track bounds (recorded by the track element's prepaint into
 //! a shared cell) and report the resolved block key to the owning
-//! screen through `TimelineTrackInteraction` callbacks.
+//! entity through `TimelineTrackInteraction` callbacks.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -19,12 +19,14 @@ use gpui::prelude::*;
 use gpui::*;
 use gpui_component::v_flex;
 
+use crate::chart::EmptyState;
 use crate::dashboard::selection::{
-    BlockKey, HIT_TOLERANCE_PX, IntervalPopup, block_at_x_px, block_centre_fraction,
-    fragment_alpha, popup_for,
+    BlockKey, HIT_TOLERANCE_PX, IntervalPopup, IntervalSelection, block_at_x_px,
+    block_centre_fraction, fragment_alpha, popup_for,
 };
 use crate::theme::{self, rad, sp};
 
+use super::screen::DashboardScreen;
 use crate::dashboard::domain::DayTimeline;
 
 fn timeline_is_empty(timeline: &DayTimeline) -> bool {
@@ -441,6 +443,170 @@ impl RenderOnce for DayTimelineChart {
             ))
             .child(div().relative().w_full().h(px(40.0)).children(hour_markers))
             .into_any_element()
+    }
+}
+
+/// Dashboard day-timeline entity: owns the timeline, its hover/pin
+/// selection, painted track bounds, and track focus. Interaction
+/// handlers (events, never render) mutate only this entity and notify
+/// it, so hover/press/Esc repaints never re-render the whole
+/// `DashboardScreen`; the gated pie emphasis sync reaches the screen
+/// through the weak back-reference (screen is not leased on the
+/// interaction path).
+pub struct DashboardTimelineView {
+    timeline: Option<Arc<DayTimeline>>,
+    selection: IntervalSelection,
+    track_bounds: TrackBoundsCell,
+    track_focus: FocusHandle,
+    screen: WeakEntity<DashboardScreen>,
+}
+
+impl DashboardTimelineView {
+    pub fn new(screen: WeakEntity<DashboardScreen>, cx: &mut Context<'_, Self>) -> Self {
+        Self {
+            timeline: None,
+            selection: IntervalSelection::default(),
+            track_bounds: new_track_bounds_cell(),
+            track_focus: cx.focus_handle(),
+            screen,
+        }
+    }
+
+    /// Push a republished timeline (from `DashboardScreen::apply_vm`,
+    /// outside render): re-match preview/pin against it, notify self
+    /// only when the timeline Arc or the selection actually changed,
+    /// and return the active app class. The caller performs the pie
+    /// emphasis sync: on this path the screen is already leased by
+    /// `apply_vm` (a nested `screen.update` would double-lease panic)
+    /// and the pie slices are pushed right after, so `apply_vm`
+    /// syncs emphasis itself via the gated `sync_pie_emphasis`.
+    pub fn set_timeline(
+        &mut self,
+        timeline: Option<Arc<DayTimeline>>,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<String> {
+        let timeline_changed = match (&self.timeline, &timeline) {
+            (Some(current), Some(next)) => !Arc::ptr_eq(current, next),
+            (None, None) => false,
+            _ => true,
+        };
+        let scope: Vec<&DayTimeline> = timeline.as_deref().into_iter().collect();
+        let selection_changed = self.selection.refresh(&scope);
+        self.timeline = timeline;
+        if timeline_changed || selection_changed {
+            cx.notify();
+        }
+        self.selection.active().map(|key| key.app_class.clone())
+    }
+
+    /// Timeline hover event (outside render): preview the resolved
+    /// block, or end the preview when the pointer is over a gap/left.
+    pub(crate) fn set_preview(&mut self, key: Option<BlockKey>, cx: &mut Context<'_, Self>) {
+        if self.selection.set_preview(key) {
+            cx.notify();
+            self.sync_pie_emphasis(cx);
+        }
+    }
+
+    /// Timeline mouse-leave (outside render): end the hover preview
+    /// only when it belongs to the day whose track was left (a stale
+    /// leave must not clear a newer row's preview); a pin survives.
+    pub(crate) fn leave_timeline(&mut self, date: chrono::NaiveDate, cx: &mut Context<'_, Self>) {
+        if self.selection.clear_preview_for_date(date) {
+            cx.notify();
+            self.sync_pie_emphasis(cx);
+        }
+    }
+
+    /// Timeline press event (outside render): pin the resolved block
+    /// (re-click pinned or gap press clears; another block moves it).
+    pub(crate) fn press_timeline_block(
+        &mut self,
+        key: Option<BlockKey>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.selection.click(key) {
+            cx.notify();
+            self.sync_pie_emphasis(cx);
+        }
+    }
+
+    /// Escape on the focused track: clear the pin.
+    pub(crate) fn clear_timeline_pin(&mut self, cx: &mut Context<'_, Self>) {
+        if self.selection.clear_pinned() {
+            cx.notify();
+            self.sync_pie_emphasis(cx);
+        }
+    }
+
+    /// Push the selection's active app into the screen's gated pie
+    /// emphasis sync (the pie entity notifies only on actual change).
+    fn sync_pie_emphasis(&self, cx: &mut Context<'_, Self>) {
+        let active_app = self.selection.active().map(|key| key.app_class.clone());
+        if let Some(screen) = self.screen.upgrade() {
+            screen.update(cx, |screen, cx| {
+                screen.sync_pie_emphasis(active_app.as_deref(), cx)
+            });
+        }
+    }
+}
+
+impl Render for DashboardTimelineView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let Some(timeline) = self.timeline.clone() else {
+            return RenderOnce::render(
+                EmptyState {
+                    message: "No timeline data for this day.".into(),
+                },
+                window,
+                cx,
+            )
+            .into_any_element();
+        };
+        // Timeline events are events, not render: upgrade the weak
+        // handle and mutate this entity inside each handler.
+        let hover_view = cx.weak_entity();
+        let on_hover: BlockKeyHandler = Arc::new(move |key, app| {
+            if let Some(view) = hover_view.upgrade() {
+                view.update(app, |view, cx| view.set_preview(key, cx));
+            }
+        });
+        let leave_view = cx.weak_entity();
+        let on_leave: BlockLeaveHandler = Arc::new(move |date, app| {
+            if let Some(view) = leave_view.upgrade() {
+                view.update(app, |view, cx| view.leave_timeline(date, cx));
+            }
+        });
+        let press_view = cx.weak_entity();
+        let on_press: BlockKeyHandler = Arc::new(move |key, app| {
+            if let Some(view) = press_view.upgrade() {
+                view.update(app, |view, cx| view.press_timeline_block(key, cx));
+            }
+        });
+        let escape_view = cx.weak_entity();
+        let on_escape: Arc<dyn Fn(&mut App)> = Arc::new(move |app| {
+            if let Some(view) = escape_view.upgrade() {
+                view.update(app, |view, cx| view.clear_timeline_pin(cx));
+            }
+        });
+        RenderOnce::render(
+            DayTimelineChart {
+                timeline: timeline.clone(),
+                active: self.selection.active().cloned(),
+                interaction: TimelineTrackInteraction {
+                    element_id: format!("timeline-track-dashboard-{}", timeline.date).into(),
+                    bounds: self.track_bounds.clone(),
+                    focus_handle: self.track_focus.clone(),
+                    on_hover,
+                    on_leave,
+                    on_press,
+                    on_escape,
+                },
+            },
+            window,
+            cx,
+        )
+        .into_any_element()
     }
 }
 

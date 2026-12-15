@@ -1,12 +1,15 @@
 //! Policies gpui rendering — composes reusable components from
 //! `crate::components::*` and keeps policy-specific editor logic here.
 //!
-//! `PoliciesScreen` (`screen.rs`) owns all state; this module holds
-//! the stateless per-render view body and the shared empty hint.
+//! `PoliciesScreen` (`screen.rs`) owns the VM and the list; the
+//! policy editor entity (`editor/mod.rs`) owns all editor state;
+//! this module holds the stateless per-render view body and the
+//! shared empty hint.
 
 mod editor;
 mod screen;
 
+pub use editor::PolicyEditor;
 pub use screen::PoliciesScreen;
 
 use std::sync::Arc;
@@ -23,14 +26,14 @@ use super::domain::PoliciesViewModel;
 
 /// Rendered policies view — stateless props for one render pass,
 /// constructed by `PoliciesScreen` (the owning entity) per render.
-/// The editor subtree is precomputed by the screen itself (same
-/// entity, so no cross-entity update) and passed in as `editor`;
-/// header clicks reach the screen through `screen` (a weak handle).
+/// The editor is a child entity (`PolicyEditor`, strong-owned by the
+/// screen); header clicks reach the screen through `screen` (a weak
+/// handle).
 pub struct PoliciesView {
     pub tier: crate::appshell::LayoutTier,
     pub vm: Arc<PoliciesViewModel>,
     pub pol_list: Entity<ListState<PolListDelegate>>,
-    pub editor: AnyElement,
+    pub editor: Entity<PolicyEditor>,
     pub screen: WeakEntity<PoliciesScreen>,
 }
 
@@ -38,13 +41,14 @@ impl RenderOnce for PoliciesView {
     fn render(self, window: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
         // Wide caps the editor form at ~560px so it does not stretch
         // unbounded with the window; the column stays single-column.
+        // No `.cached()`: the editor's height is content-driven.
         let editor: AnyElement = if self.tier.is_wide() {
             div()
                 .max_w(gpui::px(560.0))
-                .child(self.editor)
+                .child(self.editor.clone().into_any_element())
                 .into_any_element()
         } else {
-            self.editor
+            self.editor.clone().into_any_element()
         };
         v_flex()
             .gap_4()

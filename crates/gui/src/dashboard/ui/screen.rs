@@ -22,10 +22,8 @@ use crate::theme::{color_from_str, danger, parse_hex};
 use crate::vm_change::arc_payload_changed;
 
 use super::super::domain::DashboardViewModel;
-use super::super::selection::BlockKey;
-use super::super::selection::IntervalSelection;
 use super::DashboardView;
-use super::charts::{TrackBoundsCell, new_track_bounds_cell};
+use super::charts::DashboardTimelineView;
 
 pub struct DashboardScreen {
     vm: Option<Arc<DashboardViewModel>>,
@@ -35,15 +33,13 @@ pub struct DashboardScreen {
     pie_app_view: Entity<PieChartView>,
     pie_category_view: Entity<PieChartView>,
     pie_domain_view: Entity<PieChartView>,
-    /// Day-timeline hover/pin selection (screen-owned: the VM is
-    /// replaced wholesale on publish, this state re-matches instead).
-    selection: IntervalSelection,
+    /// Day-timeline entity (owns timeline + hover/pin selection +
+    /// track bounds/focus): timeline interactions notify only it,
+    /// never this screen.
+    timeline_view: Entity<DashboardTimelineView>,
     /// Shared sidebar-pin flag (owned by `AppState`); the layout tier is
     /// derived fresh from it and the viewport width on every render.
     sidebar_pin: Arc<std::sync::atomic::AtomicU8>,
-    /// Last painted track bounds for pointer hit-testing (see charts).
-    track_bounds: TrackBoundsCell,
-    track_focus: FocusHandle,
     /// Stored receiver task: dropping the screen cancels it.
     _vm_task: Task<()>,
 }
@@ -76,7 +72,13 @@ impl DashboardScreen {
             slices: Vec::new(),
             emphasized_app_class: None,
         });
-        let track_focus = cx.focus_handle();
+        // The timeline entity reaches this screen through a weak
+        // handle (pie emphasis sync upgrades it in the handler, never
+        // in render). Captured before the timeline entity exists; the
+        // reserved slot makes the handle valid as soon as construction
+        // finishes (policies-screen precedent).
+        let screen = cx.weak_entity();
+        let timeline_view = cx.new(|cx| DashboardTimelineView::new(screen, cx));
 
         // Watch receiver lives on this entity: `cx.spawn` hands the
         // closure a `WeakEntity<Self>`; each publish becomes one
@@ -97,10 +99,8 @@ impl DashboardScreen {
             pie_app_view,
             pie_category_view,
             pie_domain_view,
-            selection: IntervalSelection::default(),
+            timeline_view,
             sidebar_pin,
-            track_bounds: new_track_bounds_cell(),
-            track_focus,
             _vm_task,
         }
     }
@@ -119,74 +119,34 @@ impl DashboardScreen {
             return;
         }
         self.vm = vm;
-        // Live re-match: preview/pin survive only if their block still
-        // exists in the republished day timeline (popup/aggregates then
-        // read the new build's stored `now`).
-        let scope: Vec<&crate::dashboard::DayTimeline> = self
-            .vm
-            .as_ref()
-            .and_then(|vm| vm.day_timeline.as_deref())
-            .into_iter()
-            .collect();
-        self.selection.refresh(&scope);
-        self.sync_dashboard(cx);
+        // Push the republished day timeline into its entity (live
+        // re-match of preview/pin happens there). It returns the
+        // active app; `sync_dashboard` applies the pie emphasis sync
+        // after pushing the new slices (this screen is leased here,
+        // so the timeline entity must not call back into it).
+        let day_timeline = self.vm.as_ref().and_then(|vm| vm.day_timeline.clone());
+        let active_app = self
+            .timeline_view
+            .update(cx, |view, cx| view.set_timeline(day_timeline, cx));
+        self.sync_dashboard(active_app.as_deref(), cx);
         cx.notify();
     }
 
-    /// Timeline hover event (outside render): preview the resolved
-    /// block, or end the preview when the pointer is over a gap/left.
-    pub(crate) fn set_timeline_preview(
-        &mut self,
-        key: Option<BlockKey>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if self.selection.set_preview(key) {
-            self.sync_pie_emphasis(cx);
-            cx.notify();
-        }
-    }
-
-    /// Timeline mouse-leave (outside render): end the hover preview
-    /// only when it belongs to the day whose track was left (a stale
-    /// leave must not clear a newer row's preview); a pin survives.
-    pub(crate) fn leave_timeline(&mut self, date: chrono::NaiveDate, cx: &mut Context<'_, Self>) {
-        if self.selection.clear_preview_for_date(date) {
-            self.sync_pie_emphasis(cx);
-            cx.notify();
-        }
-    }
-
-    /// Timeline press event (outside render): pin the resolved block
-    /// (re-click pinned or gap press clears; another block moves it).
-    pub(crate) fn press_timeline_block(
-        &mut self,
-        key: Option<BlockKey>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if self.selection.click(key) {
-            self.sync_pie_emphasis(cx);
-            cx.notify();
-        }
-    }
-
-    /// Escape on the focused track: clear the pin.
-    pub(crate) fn clear_timeline_pin(&mut self, cx: &mut Context<'_, Self>) {
-        if self.selection.clear_pinned() {
-            self.sync_pie_emphasis(cx);
-            cx.notify();
-        }
-    }
-
-    /// Push the selection's active app into the app-pie view: its slice
+    /// Push the active app into the app-pie view: its slice
     /// emphasizes, others dim; an app folded into "Other" emphasizes
-    /// nothing (see `resolve_pie_emphasis`).
-    fn sync_pie_emphasis(&mut self, cx: &mut Context<'_, Self>) {
-        let emphasized = self.vm.as_ref().map(|vm| {
-            crate::chart::resolve_pie_emphasis(
-                &vm.pie_app,
-                self.selection.active().map(|k| k.app_class.as_str()),
-            )
-        });
+    /// nothing (see `resolve_pie_emphasis`). Called from the timeline
+    /// entity (interaction path, via its weak back-reference) and
+    /// from `sync_dashboard` after fresh slices are pushed; the pie
+    /// entity itself notifies only on an actual emphasis change.
+    pub(crate) fn sync_pie_emphasis(
+        &mut self,
+        active_app: Option<&str>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let emphasized = self
+            .vm
+            .as_ref()
+            .map(|vm| crate::chart::resolve_pie_emphasis(&vm.pie_app, active_app));
         let emphasized = emphasized.flatten();
         self.pie_app_view.update(cx, |state, cx| {
             if state.emphasized_app_class != emphasized {
@@ -198,7 +158,8 @@ impl DashboardScreen {
 
     /// Push dashboard VM lists/pies into their delegates/chart entities.
     /// Called from `apply_vm` only, when the payload Arc changed.
-    fn sync_dashboard(&mut self, cx: &mut Context<'_, Self>) {
+    /// `active_app` is the timeline entity's post-refresh active app.
+    fn sync_dashboard(&mut self, active_app: Option<&str>, cx: &mut Context<'_, Self>) {
         let Some(ref vm) = self.vm else {
             return;
         };
@@ -289,8 +250,8 @@ impl DashboardScreen {
         });
 
         // Selection emphasis follows the freshly pushed slices (and any
-        // refresh re-match above).
-        self.sync_pie_emphasis(cx);
+        // refresh re-match in the timeline entity above).
+        self.sync_pie_emphasis(active_app, cx);
     }
 }
 
@@ -312,10 +273,7 @@ impl Render for DashboardScreen {
                     pie_app_view: self.pie_app_view.clone(),
                     pie_category_view: self.pie_category_view.clone(),
                     pie_domain_view: self.pie_domain_view.clone(),
-                    screen: cx.weak_entity(),
-                    selection: self.selection.clone(),
-                    track_bounds: self.track_bounds.clone(),
-                    track_focus: self.track_focus.clone(),
+                    timeline_view: self.timeline_view.clone(),
                 },
                 window,
                 cx,

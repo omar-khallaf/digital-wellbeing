@@ -7,7 +7,7 @@ use gpui_component::{h_flex, v_flex};
 
 use wellbeing_core::TimeWindow;
 
-use crate::policies::PoliciesScreen;
+use super::PolicyEditor;
 use crate::theme;
 
 use crate::policies::domain::PolicyConfigForm;
@@ -15,7 +15,7 @@ use crate::policies::domain::PolicyConfigForm;
 #[cfg(feature = "gui-gpui")]
 pub(crate) struct ScheduleSection {
     pub tier: crate::appshell::LayoutTier,
-    pub screen: WeakEntity<PoliciesScreen>,
+    pub editor: WeakEntity<PolicyEditor>,
     pub form: PolicyConfigForm,
     pub schedule_start_hour: Entity<InputState>,
     pub schedule_start_minute: Entity<InputState>,
@@ -27,7 +27,7 @@ pub(crate) struct ScheduleSection {
 impl RenderOnce for ScheduleSection {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let compact = self.tier.is_compact();
-        let screen = self.screen;
+        let editor = self.editor;
         let form = self.form;
         let schedule_start_hour = self.schedule_start_hour;
         let schedule_start_minute = self.schedule_start_minute;
@@ -62,7 +62,7 @@ impl RenderOnce for ScheduleSection {
                 let start = format!("{:02}:{:02}", w.start_minute / 60, w.start_minute % 60);
                 let end = format!("{:02}:{:02}", w.end_minute / 60, w.end_minute % 60);
                 let remove_idx = idx;
-                let screen = screen.clone();
+                let editor = editor.clone();
                 h_flex()
                     .gap_2()
                     .when(compact, |el| el.flex_wrap())
@@ -74,13 +74,13 @@ impl RenderOnce for ScheduleSection {
                             .child(format!("{label}  {start} → {end}")),
                     )
                     .child({
-                        let screen = screen.clone();
+                        let editor = editor.clone();
                         Button::new(format!("rm-sched-{idx}"))
                             .label("×")
                             .danger()
                             .on_click(move |_, _window, app| {
-                                if let Some(screen) = screen.upgrade() {
-                                    screen.update(app, |this, cx2| {
+                                if let Some(editor) = editor.upgrade() {
+                                    editor.update(app, |this, cx2| {
                                         this.remove_schedule_window(remove_idx, cx2);
                                     });
                                 }
@@ -110,13 +110,13 @@ impl RenderOnce for ScheduleSection {
             .map(|(i, label)| {
                 let bit = 1u8 << i;
                 let is_set = current_day_mask & bit != 0;
-                let screen = screen.clone();
+                let editor = editor.clone();
                 Button::new(format!("day-toggle-{i}"))
                     .label(*label)
                     .when(is_set, |b| b.primary())
                     .on_click(move |_, _window, app| {
-                        if let Some(screen) = screen.upgrade() {
-                            screen.update(app, |this, cx2| {
+                        if let Some(editor) = editor.upgrade() {
+                            editor.update(app, |this, cx2| {
                                 this.toggle_day_mask(bit, cx2);
                             });
                         }
@@ -166,12 +166,12 @@ impl RenderOnce for ScheduleSection {
                     .child(div().w(px(50.0)).child(Input::new(&schedule_end_minute))),
             )
             .child({
-                let screen = screen.clone();
+                let editor = editor.clone();
                 Button::new("add-schedule-window")
                     .label("Add Window")
                     .on_click(move |_, _window, app| {
-                        if let Some(screen) = screen.upgrade() {
-                            screen.update(app, |this, cx2| {
+                        if let Some(editor) = editor.upgrade() {
+                            editor.update(app, |this, cx2| {
                                 this.add_schedule_window(cx2);
                             });
                         }
@@ -181,15 +181,15 @@ impl RenderOnce for ScheduleSection {
     }
 }
 
-impl PoliciesScreen {
+impl PolicyEditor {
     /// Schedule remove-button click: drop one window by index.
     pub(crate) fn remove_schedule_window(&mut self, remove_idx: usize, cx: &mut Context<'_, Self>) {
         if let Some((_, ref mut f)) = self.policy_edit
             && remove_idx < f.schedules.len()
         {
             f.schedules.remove(remove_idx);
+            cx.notify();
         }
-        cx.notify();
     }
 
     /// Schedule day-button click: toggle one day bit in the working mask.

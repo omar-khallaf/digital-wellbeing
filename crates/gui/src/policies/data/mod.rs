@@ -25,7 +25,6 @@ impl PoliciesViewModel {
             self.app_list.clear();
             self.categories = Arc::default();
             self.policies.clear();
-            self.validation_errors.clear();
             return;
         };
 
@@ -36,7 +35,6 @@ impl PoliciesViewModel {
             .collect();
         self.categories = Arc::from(data.categories.as_slice());
         self.policies = data.policies.clone();
-        self.validation_errors.clear();
         // selected_policy: preserved (UI state set by PoliciesScreen).
     }
 }

@@ -26,8 +26,6 @@ pub struct PoliciesViewModel {
     pub categories: Arc<[Category]>,
     /// All policies for the current user (or all users if admin).
     pub policies: Vec<PolicyData>,
-    /// Per-field validation error messages shown in the PolicyEditor.
-    pub validation_errors: Vec<String>,
     pub is_admin: bool,
 }
 

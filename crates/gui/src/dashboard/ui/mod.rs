@@ -15,11 +15,12 @@ use gpui::Axis;
 use gpui::prelude::*;
 use gpui::px;
 use gpui::*;
+use gpui_component::ActiveTheme;
 use gpui_component::list::ListState;
 use gpui_component::scroll::ScrollableMask;
 use gpui_component::{h_flex, v_flex};
 
-use crate::chart::{EmptyState, PieChartView};
+use crate::chart::PieChartView;
 use crate::components::{
     self as cmp, Card, DashAppsDelegate, DashDomainsDelegate, DashTitlesDelegate, StatCard,
     format_duration,
@@ -27,13 +28,13 @@ use crate::components::{
 use crate::theme;
 
 use super::domain::DashboardViewModel;
-use super::selection::IntervalSelection;
 use super::viewmodel::compute_kpis;
 
 /// Rendered dashboard view — stateless props for one render pass,
 /// constructed by `DashboardScreen` (the owning entity) per render.
-/// Timeline pointer/key events reach the screen through `screen`
-/// (a weak handle), upgraded and mutated only inside the handlers.
+/// Timeline pointer/key events are handled inside
+/// `DashboardTimelineView` itself (weak self-handles upgraded only
+/// inside the handlers), never reaching this screen.
 pub struct DashboardView {
     pub tier: crate::appshell::LayoutTier,
     pub vm: Arc<DashboardViewModel>,
@@ -43,10 +44,7 @@ pub struct DashboardView {
     pub pie_app_view: Entity<PieChartView>,
     pub pie_category_view: Entity<PieChartView>,
     pub pie_domain_view: Entity<PieChartView>,
-    pub screen: WeakEntity<crate::dashboard::DashboardScreen>,
-    pub selection: IntervalSelection,
-    pub track_bounds: charts::TrackBoundsCell,
-    pub track_focus: FocusHandle,
+    pub timeline_view: Entity<DashboardTimelineView>,
 }
 
 impl RenderOnce for DashboardView {
@@ -215,70 +213,30 @@ impl RenderOnce for DashboardView {
                 RenderOnce::render(
                     Card {
                         title: Some("Day Timeline".into()),
-                        children: vec![if let Some(tl) = &self.vm.day_timeline {
-                            // Timeline events are events, not render:
-                            // upgrade the weak screen handle and mutate
-                            // the owning entity inside each handler.
-                            let hover_screen = self.screen.clone();
-                            let on_hover: BlockKeyHandler = Arc::new(move |key, app| {
-                                if let Some(screen) = hover_screen.upgrade() {
-                                    screen.update(app, |screen, cx| {
-                                        screen.set_timeline_preview(key, cx)
-                                    });
-                                }
-                            });
-                            let leave_screen = self.screen.clone();
-                            let on_leave: crate::dashboard::BlockLeaveHandler =
-                                Arc::new(move |date, app| {
-                                    if let Some(screen) = leave_screen.upgrade() {
-                                        screen.update(app, |screen, cx| {
-                                            screen.leave_timeline(date, cx)
-                                        });
-                                    }
-                                });
-                            let press_screen = self.screen.clone();
-                            let on_press: BlockKeyHandler = Arc::new(move |key, app| {
-                                if let Some(screen) = press_screen.upgrade() {
-                                    screen.update(app, |screen, cx| {
-                                        screen.press_timeline_block(key, cx)
-                                    });
-                                }
-                            });
-                            let escape_screen = self.screen.clone();
-                            let on_escape: Arc<dyn Fn(&mut App)> = Arc::new(move |app| {
-                                if let Some(screen) = escape_screen.upgrade() {
-                                    screen.update(app, |screen, cx| screen.clear_timeline_pin(cx));
-                                }
-                            });
-                            RenderOnce::render(
-                                DayTimelineChart {
-                                    timeline: tl.clone(),
-                                    active: self.selection.active().cloned(),
-                                    interaction: TimelineTrackInteraction {
-                                        element_id: format!("timeline-track-dashboard-{}", tl.date)
-                                            .into(),
-                                        bounds: self.track_bounds.clone(),
-                                        focus_handle: self.track_focus.clone(),
-                                        on_hover,
-                                        on_leave,
-                                        on_press,
-                                        on_escape,
-                                    },
-                                },
-                                window,
-                                cx,
-                            )
-                            .into_any_element()
-                        } else {
-                            RenderOnce::render(
-                                EmptyState {
-                                    message: "No timeline data for this day.".into(),
-                                },
-                                window,
-                                cx,
-                            )
-                            .into_any_element()
-                        }],
+                        // Cached at the definite height of
+                        // `DayTimelineChart`: track px(48) + `gap_1` +
+                        // markers px(40). `gap_1` is `rems(0.25)`
+                        // (gpui-macros 0.3.0 `styles.rs` `box_style_suffixes`,
+                        // suffix "1" -> `rems(0.25)`, "4px (0.25rem)"), and
+                        // rem size at layout is the theme font size
+                        // (gpui-kit `root.rs` `RootPlugin::prepare` calls
+                        // `window.set_rem_size(cx.theme().font_size)`), so
+                        // the height is `88 + 0.25 * font_size`; reading
+                        // `font_size` live keeps it exact, and a font-size
+                        // change alters the cached bounds, invalidating
+                        // the cache. The empty state (~52px: `py(sp::LG)`
+                        // top+bottom + one text line) fits under this
+                        // height, so it is not clipped.
+                        children: vec![
+                            self.timeline_view
+                                .clone()
+                                .cached(
+                                    StyleRefinement::default()
+                                        .w_full()
+                                        .h(px(88. + 0.25 * cx.theme().font_size.as_f32())),
+                                )
+                                .into_any_element(),
+                        ],
                     },
                     window,
                     cx,
