@@ -171,24 +171,26 @@ pub fn build_domain_block_cards(blocked: &[BlockedDomainEntry]) -> Vec<DomainBlo
 /// bounded regardless of how many apps/categories exist.
 const MAX_PIE_SLICES: usize = 8;
 
-/// Tail share past [`MAX_PIE_SLICES`] of `total`, as a percentage.
-/// Callers pass the tail's `total_millis` values (input order) so the
-/// "Other" percentage is computed arithmetically from millis instead
-/// of materializing tail slices.
-fn tail_percentage(tail_millis: impl Iterator<Item = f64>, total: f64) -> f64 {
-    tail_millis.sum::<f64>() / total * 100.0
+/// Tail share past [`MAX_PIE_SLICES`] of `total`, as
+/// `(percentage, total_millis)`. Callers pass the tail's
+/// `total_millis` values (input order) so both values derive from the
+/// same sum instead of materializing tail slices.
+fn tail_other(tail_millis: impl Iterator<Item = i64>, total: f64) -> (f64, i64) {
+    let tail_millis: i64 = tail_millis.sum();
+    (tail_millis as f64 / total * 100.0, tail_millis)
 }
 
-/// Append the trailing "Other" slice when `other_percentage` is
-/// `Some` (input had a tail past [`MAX_PIE_SLICES`]). `slices` holds
-/// only the first [`MAX_PIE_SLICES`] entries, in input order.
-fn cap_slices(mut slices: Vec<Slice>, other_percentage: Option<f64>) -> Vec<Slice> {
-    if let Some(percentage) = other_percentage {
+/// Append the trailing "Other" slice when `other` is `Some` (input had
+/// a tail past [`MAX_PIE_SLICES`]). `slices` holds only the first
+/// [`MAX_PIE_SLICES`] entries, in input order.
+fn cap_slices(mut slices: Vec<Slice>, other: Option<(f64, i64)>) -> Vec<Slice> {
+    if let Some((percentage, total_millis)) = other {
         slices.push(Slice {
             app_class: "Other".into(),
             display_name: "Other".into(),
             color_hsla: None,
             percentage,
+            total_millis,
             other: true,
         });
     }
@@ -228,6 +230,7 @@ fn build_app_slices(
             .to_string();
         Slice {
             percentage: (s.total_millis as f64 / total) * 100.0,
+            total_millis: s.total_millis,
             app_class,
             display_name,
             color_hsla: None,
@@ -236,11 +239,11 @@ fn build_app_slices(
     }));
 
     let other = (app_summary.len() > MAX_PIE_SLICES).then(|| {
-        tail_percentage(
+        tail_other(
             app_summary
                 .iter()
                 .skip(MAX_PIE_SLICES)
-                .map(|s| s.total_millis as f64),
+                .map(|s| s.total_millis),
             total,
         )
     });
@@ -273,6 +276,7 @@ fn build_category_slices(
             .unwrap_or_default();
         Slice {
             percentage: (s.total_millis as f64 / total) * 100.0,
+            total_millis: s.total_millis,
             app_class: cat_name.to_owned(),
             display_name: cat_name.to_owned(),
             color_hsla: crate::theme::parse_hex(&color),
@@ -281,11 +285,11 @@ fn build_category_slices(
     }));
 
     let other = (category_summary.len() > MAX_PIE_SLICES).then(|| {
-        tail_percentage(
+        tail_other(
             category_summary
                 .iter()
                 .skip(MAX_PIE_SLICES)
-                .map(|s| s.total_millis as f64),
+                .map(|s| s.total_millis),
             total,
         )
     });
@@ -309,6 +313,7 @@ fn build_domain_slices(domain_summary: &[DomainUsageSummary]) -> Vec<Slice> {
         let domain = s.domain.to_string();
         Slice {
             percentage: (s.total_millis as f64 / total) * 100.0,
+            total_millis: s.total_millis,
             app_class: domain.clone(),
             display_name: domain,
             color_hsla: None,
@@ -317,11 +322,11 @@ fn build_domain_slices(domain_summary: &[DomainUsageSummary]) -> Vec<Slice> {
     }));
 
     let other = (domain_summary.len() > MAX_PIE_SLICES).then(|| {
-        tail_percentage(
+        tail_other(
             domain_summary
                 .iter()
                 .skip(MAX_PIE_SLICES)
-                .map(|s| s.total_millis as f64),
+                .map(|s| s.total_millis),
             total,
         )
     });
@@ -507,6 +512,11 @@ mod tests {
         // Tail (60 + 55 of 775 total) aggregates into Other.
         let expected_other = (60.0 + 55.0) / 775.0 * 100.0;
         assert!((slices[8].percentage - expected_other).abs() < 0.001);
+        // Per-slice millis carry through; Other sums the tail.
+        assert_eq!(slices[0].total_millis, 100);
+        assert_eq!(slices[8].total_millis, 60 + 55);
+        let total_millis: i64 = slices.iter().map(|s| s.total_millis).sum();
+        assert_eq!(total_millis, 775);
     }
 
     // Given fewer apps than the pie cap
@@ -557,6 +567,8 @@ mod tests {
         // Tail (60 + 55 of 775 total) aggregates into Other.
         let expected_other = (60.0 + 55.0) / 775.0 * 100.0;
         assert!((slices[8].percentage - expected_other).abs() < 0.001);
+        assert_eq!(slices[0].total_millis, 100);
+        assert_eq!(slices[8].total_millis, 60 + 55);
     }
 
     // Given fewer domains than the pie cap
@@ -690,5 +702,7 @@ mod tests {
         assert!((sum - 100.0).abs() < 0.001, "percentages sum to {sum}");
         let expected_other = (200.0 + 100.0) / 5500.0 * 100.0;
         assert!((slices[8].percentage - expected_other).abs() < 0.001);
+        assert_eq!(slices[0].total_millis, 1000);
+        assert_eq!(slices[8].total_millis, 200 + 100);
     }
 }

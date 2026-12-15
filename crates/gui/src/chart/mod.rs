@@ -18,6 +18,7 @@ use gpui_component::chart::{BarChart, PieChart};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{h_flex, v_flex};
 
+use crate::components::format_duration;
 use crate::theme::{self, rad, sp};
 
 /// Trait abstracting over bar-like data so `daily_bar_chart` works with
@@ -36,6 +37,7 @@ pub struct Slice {
     /// slice carries none (render falls back to the theme palette).
     pub color_hsla: Option<Hsla>,
     pub percentage: f64,
+    pub total_millis: i64,
     /// Aggregated tail slice beyond the per-pie cap (label "Other");
     /// rendered muted regardless of palette/hex color.
     pub other: bool,
@@ -622,6 +624,16 @@ impl RenderOnce for PieChartPanel {
                     .interactive(true)
                     .appear_key(self.id)
                     .value(|s: &(Arc<Slice>, Hsla)| s.0.percentage as f32)
+                    .tooltip_name(|s: &(Arc<Slice>, Hsla)| {
+                        SharedString::from(Self::slice_label(&s.0))
+                    })
+                    .tooltip_value(|s: &(Arc<Slice>, Hsla), _value: f32, share: f32| {
+                        SharedString::from(format!(
+                            "{} ({:.1}%)",
+                            format_duration(s.0.total_millis),
+                            share
+                        ))
+                    })
                     .color(|s: &(Arc<Slice>, Hsla)| s.1)
                     .inner_radius(45.)
                     .outer_radius(80.)
@@ -731,6 +743,7 @@ mod tests {
             display_name: app_class.to_string(),
             color_hsla: None,
             percentage: 10.0,
+            total_millis: 0,
             other,
         })
     }
