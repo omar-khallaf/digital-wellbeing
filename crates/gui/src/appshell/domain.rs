@@ -179,6 +179,44 @@ impl SidebarPin {
     }
 }
 
+/// Theme preference: follow the system color-scheme, or pin dark/light.
+/// Session-only (no persistence); every launch starts at `FollowSystem`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ThemePreference {
+    #[default]
+    FollowSystem,
+    Dark,
+    Light,
+}
+
+impl ThemePreference {
+    /// Effective dark/light resolution for a given system scheme.
+    pub fn is_dark(self, system_dark: bool) -> bool {
+        match self {
+            ThemePreference::FollowSystem => system_dark,
+            ThemePreference::Dark => true,
+            ThemePreference::Light => false,
+        }
+    }
+
+    /// Next preference in the sidebar cycle: System → Dark → Light → System.
+    pub fn next(self) -> Self {
+        match self {
+            ThemePreference::FollowSystem => ThemePreference::Dark,
+            ThemePreference::Dark => ThemePreference::Light,
+            ThemePreference::Light => ThemePreference::FollowSystem,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ThemePreference::FollowSystem => "System",
+            ThemePreference::Dark => "Dark",
+            ThemePreference::Light => "Light",
+        }
+    }
+}
+
 /// Content-width layout tier. Composition is acyclic:
 /// window width → [`SidebarMode`] → content width → `LayoutTier`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -409,6 +447,47 @@ mod tests {
         assert_eq!(
             LayoutTier::content_width_px(320.0, SidebarMode::Icons),
             240.0
+        );
+    }
+
+    // Given no explicit theme choice
+    // When the default preference is taken
+    // Then it is FollowSystem, labelled "System".
+    #[test]
+    fn theme_preference_default_is_follow_system() {
+        assert_eq!(ThemePreference::default(), ThemePreference::FollowSystem);
+        assert_eq!(ThemePreference::FollowSystem.label(), "System");
+        assert_eq!(ThemePreference::Dark.label(), "Dark");
+        assert_eq!(ThemePreference::Light.label(), "Light");
+    }
+
+    // Given each preference and each system scheme
+    // When the effective mode is resolved
+    // Then FollowSystem tracks the system, Dark is always dark, and
+    // Light is never dark.
+    #[test]
+    fn theme_preference_resolves_effective_dark_mode() {
+        for system_dark in [true, false] {
+            assert_eq!(
+                ThemePreference::FollowSystem.is_dark(system_dark),
+                system_dark
+            );
+            assert!(ThemePreference::Dark.is_dark(system_dark));
+            assert!(!ThemePreference::Light.is_dark(system_dark));
+        }
+    }
+
+    // Given the default preference
+    // When next() is applied repeatedly
+    // Then it cycles FollowSystem → Dark → Light → FollowSystem.
+    #[test]
+    fn theme_preference_next_cycles_through_all_three() {
+        assert_eq!(ThemePreference::FollowSystem.next(), ThemePreference::Dark);
+        assert_eq!(ThemePreference::Dark.next(), ThemePreference::Light);
+        assert_eq!(ThemePreference::Light.next(), ThemePreference::FollowSystem);
+        assert_eq!(
+            ThemePreference::FollowSystem.next().next().next(),
+            ThemePreference::FollowSystem
         );
     }
 

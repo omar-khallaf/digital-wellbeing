@@ -39,6 +39,32 @@ use wellbeing_gui::policies::data::{PoliciesRepo, spawn_policies_flow};
 use wellbeing_gui::reports::data::{FlowState as RepFlowState, ReportsRepo, spawn_reports_flow};
 use wellbeing_gui::reports::{ReportsScreen, ReportsViewModel};
 
+/// Default kit asset bundle plus the theme button's Monitor icon,
+/// which is not part of the kit's default subset (an unresolved path
+/// draws nothing).
+struct AppAssets;
+
+gpui_kit_assets::icon_assets!(MonitorAssets, [Monitor]);
+
+impl AssetSource for AppAssets {
+    fn load(&self, path: &str) -> gpui::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        match MonitorAssets.load(path)? {
+            Some(bytes) => Ok(Some(bytes)),
+            None => gpui_kit_assets::Assets.load(path),
+        }
+    }
+
+    fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
+        let mut paths = gpui_kit_assets::Assets.list(path)?;
+        for monitor_path in MonitorAssets.list(path)? {
+            if !paths.contains(&monitor_path) {
+                paths.push(monitor_path);
+            }
+        }
+        Ok(paths)
+    }
+}
+
 #[tokio::main(flavor = "multi_thread", worker_threads = 4)]
 async fn main() {
     tracing_subscriber::fmt()
@@ -164,10 +190,9 @@ async fn main() {
     );
 
     Application::new_inaccessible(gpui_platform::current_platform(false))
-        .with_assets(gpui_kit_assets::Assets)
+        .with_assets(AppAssets)
         .run(move |app| {
             gpui_component::init(app);
-            Theme::sync_system_appearance(None, app);
 
             let window_bounds = WindowBounds::centered(None, size(px(1000.), px(720.)), app);
             let window_options = WindowOptions {
@@ -186,6 +211,8 @@ async fn main() {
             };
 
             app.open_window(window_options, move |window, cx| {
+                Theme::sync_system_appearance(Some(window), cx);
+
                 // Dashboard screen entity: owns its VM receiver (spawned
                 // in its constructor, task stored — drop = cancel), its
                 // lists, and its pie charts. The shell embeds it below.
@@ -227,6 +254,7 @@ async fn main() {
                         dashboard_view,
                         reports_view,
                         policies_view,
+                        window,
                         cx,
                     );
                     a.set_dash_refresh_tx(dash_refresh_tx.clone());

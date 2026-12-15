@@ -17,4 +17,4 @@ mod ui;
 
 pub use crate::vm_change::arc_payload_changed;
 pub use data::App;
-pub use domain::{AppState, LayoutTier, RenderMode, SidebarMode, SidebarPin, Tab};
+pub use domain::{AppState, LayoutTier, RenderMode, SidebarMode, SidebarPin, Tab, ThemePreference};

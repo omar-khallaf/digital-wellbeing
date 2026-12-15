@@ -7,8 +7,9 @@ use std::sync::atomic::Ordering;
 
 use gpui::prelude::*;
 use gpui::*;
+use gpui_component::theme::{Theme, ThemeMode};
 
-use super::domain::{AppState, LayoutTier, SidebarMode, SidebarPin, Tab};
+use super::domain::{AppState, LayoutTier, SidebarMode, SidebarPin, Tab, ThemePreference};
 use crate::dashboard;
 use crate::policies;
 use crate::reports;
@@ -34,7 +35,13 @@ pub struct App {
     /// the dashboard entity (sidebar footer only — repaint scoped to
     /// the shell, and only when the flag actually flips).
     pub(crate) bridge_connected: bool,
+    pub(crate) theme_preference: ThemePreference,
+    /// Latest system color-scheme, kept current even while a Dark/Light
+    /// preference pins the applied theme (so cycling back to
+    /// `FollowSystem` resolves from the current scheme).
+    pub(crate) system_is_dark: bool,
     _dashboard_sub: gpui::Subscription,
+    _appearance_sub: gpui::Subscription,
     /// Broadcast sender to trigger the dashboard background flow refresh
     /// (activation catch-up on tab switch).
     pub(crate) dash_refresh_tx: Option<tokio::sync::broadcast::Sender<()>>,
@@ -46,6 +53,7 @@ impl App {
         dashboard: Entity<dashboard::DashboardScreen>,
         reports: Entity<reports::ReportsScreen>,
         policies: Entity<policies::PoliciesScreen>,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
         // Keep the shell's bridge flag fresh without taking dashboard
@@ -64,6 +72,16 @@ impl App {
             },
         );
         let bridge_connected = dashboard.read(cx).bridge_connected();
+        let system_is_dark = ThemeMode::from(window.appearance()).is_dark();
+        // gpui-platform-linux subscribes to the xdg-desktop-portal
+        // Settings D-Bus interface (org.freedesktop.appearance
+        // color-scheme) and publishes it as window appearance;
+        // observing it here is the app's D-Bus subscription point —
+        // do not add a second portal listener.
+        let _appearance_sub = cx.observe_window_appearance(window, |this, window, cx| {
+            this.system_is_dark = ThemeMode::from(window.appearance()).is_dark();
+            this.apply_theme_preference(window, cx);
+        });
         Self {
             active_tab: Tab::Dashboard,
             state,
@@ -71,7 +89,10 @@ impl App {
             reports,
             policies,
             bridge_connected,
+            theme_preference: ThemePreference::default(),
+            system_is_dark,
             _dashboard_sub,
+            _appearance_sub,
             dash_refresh_tx: None,
         }
     }
@@ -123,6 +144,32 @@ impl App {
         self.sidebar_pin()
             .toggled(window_width_px)
             .store(&self.state.sidebar_pin);
+        cx.notify();
+    }
+
+    /// Apply the effective mode for the current preference and system
+    /// scheme. When the preference pins Dark/Light the resolved mode
+    /// is independent of `system_is_dark`, so a system change records
+    /// the new scheme without changing the applied theme. No-op when
+    /// the applied theme already matches (appearance callbacks also
+    /// fire for Wayland decoration events).
+    fn apply_theme_preference(&self, window: &mut Window, cx: &mut gpui::App) {
+        let desired_dark = self.theme_preference.is_dark(self.system_is_dark);
+        if desired_dark != Theme::global(cx).is_dark() {
+            let mode = if desired_dark {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            };
+            Theme::change(mode, Some(window), cx);
+        }
+    }
+
+    /// Sidebar theme click (event handler, never render): advance the
+    /// preference (System → Dark → Light) and apply the effective mode.
+    pub fn cycle_theme(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.theme_preference = self.theme_preference.next();
+        self.apply_theme_preference(window, cx);
         cx.notify();
     }
 

@@ -38,6 +38,7 @@ impl Render for App {
                     conn_label: self.connection_status_label().into(),
                     bridge_label: bridge_label.into(),
                     bridge_connected,
+                    theme_preference: self.theme_preference,
                     entity: entity.clone(),
                 },
                 window,

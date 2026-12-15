@@ -8,12 +8,11 @@ use gpui_component::sidebar::{
     Sidebar as KitSidebar, SidebarCollapsible, SidebarGroup, SidebarHeader, SidebarMenu,
     SidebarMenuItem,
 };
-use gpui_component::theme::Theme;
 use gpui_component::{Icon, IconName};
 use gpui_component::{h_flex, v_flex};
 
 use crate::appshell::data::App;
-use crate::appshell::domain::{SidebarMode, Tab};
+use crate::appshell::domain::{SidebarMode, Tab, ThemePreference};
 use crate::theme::*;
 
 /// App navigation sidebar built on the kit `Sidebar` (pinned rev `38686fc`):
@@ -32,6 +31,7 @@ pub struct Sidebar {
     pub conn_label: SharedString,
     pub bridge_label: SharedString,
     pub bridge_connected: bool,
+    pub theme_preference: ThemePreference,
     pub entity: Entity<App>,
 }
 
@@ -109,6 +109,7 @@ impl RenderOnce for Sidebar {
         let icons = self.mode.is_icons();
         let show_labels = !icons;
         let toggle_entity = self.entity.clone();
+        let theme_entity = self.entity.clone();
 
         KitSidebar::new("app-sidebar")
             .collapsible(SidebarCollapsible::Icon)
@@ -204,11 +205,18 @@ impl RenderOnce for Sidebar {
                             .into_any_element()
                     })
                     .child({
-                        let is_dark = Theme::global(cx).is_dark();
-                        let theme_icon = if is_dark {
-                            IconName::Sun
-                        } else {
-                            IconName::Moon
+                        let theme_preference = self.theme_preference;
+                        // The component `IconName` subset has no Monitor
+                        // variant; the full assets catalog does.
+                        let theme_icon = match theme_preference {
+                            ThemePreference::FollowSystem => gpui_kit_assets::IconName::Monitor,
+                            ThemePreference::Dark => gpui_kit_assets::IconName::Moon,
+                            ThemePreference::Light => gpui_kit_assets::IconName::Sun,
+                        };
+                        let theme_a11y_label = match theme_preference {
+                            ThemePreference::FollowSystem => "Theme: System, switch to Dark",
+                            ThemePreference::Dark => "Theme: Dark, switch to Light",
+                            ThemePreference::Light => "Theme: Light, switch to System",
                         };
                         let theme_button = Button::new("theme-toggle")
                             .custom(sidebar_hover_variant(cx))
@@ -216,42 +224,23 @@ impl RenderOnce for Sidebar {
                         let theme_button = if icons {
                             theme_button
                                 .icon(Icon::new(theme_icon).size_4())
-                                .accessibility_label(if is_dark {
-                                    "Switch to light theme"
-                                } else {
-                                    "Switch to dark theme"
-                                })
+                                .accessibility_label(theme_a11y_label)
                         } else {
                             theme_button
                                 .w_full()
                                 .px_0()
-                                .accessibility_label(if is_dark {
-                                    "Switch to light theme"
-                                } else {
-                                    "Switch to dark theme"
-                                })
+                                .accessibility_label(theme_a11y_label)
                                 .child(
                                     h_flex()
                                         .w_full()
                                         .items_center()
                                         .gap_2()
                                         .child(Icon::new(theme_icon).size_4())
-                                        .child(div().text_sm().child(if is_dark {
-                                            "Light"
-                                        } else {
-                                            "Dark"
-                                        })),
+                                        .child(div().text_sm().child(theme_preference.label())),
                                 )
                         };
-                        let theme_button = theme_button.on_click(|_, window, app| {
-                            let is_dark =
-                                { app.global::<gpui_component::theme::Theme>().is_dark() };
-                            let new_mode = if is_dark {
-                                gpui_component::theme::ThemeMode::Light
-                            } else {
-                                gpui_component::theme::ThemeMode::Dark
-                            };
-                            gpui_component::theme::Theme::change(new_mode, Some(window), app);
+                        let theme_button = theme_button.on_click(move |_, window, app| {
+                            theme_entity.update(app, |this, cx| this.cycle_theme(window, cx));
                         });
                         h_flex()
                             .w_full()
