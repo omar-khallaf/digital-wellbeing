@@ -69,6 +69,28 @@ impl RenderOnce for StatCard {
     }
 }
 
+/// Wide-tier two-up assembly for a three-card stack: the first two
+/// cards side by side (each `flex_1`), the third full width below.
+/// Any other card count renders unchanged (stacked by the caller).
+pub fn two_up(cards: Vec<AnyElement>) -> Vec<AnyElement> {
+    if cards.len() != 3 {
+        return cards;
+    }
+    let mut iter = cards.into_iter();
+    let (first, second, third) = match (iter.next(), iter.next(), iter.next()) {
+        (Some(first), Some(second), Some(third)) => (first, second, third),
+        _ => unreachable!("card count checked above"),
+    };
+    vec![
+        h_flex()
+            .gap_4()
+            .child(div().flex_1().min_w(px(0.0)).child(first))
+            .child(div().flex_1().min_w(px(0.0)).child(second))
+            .into_any_element(),
+        third,
+    ]
+}
+
 /// Centered "Loading..." placeholder shown while a screen has no VM yet.
 pub struct LoadingState;
 

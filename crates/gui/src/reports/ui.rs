@@ -40,6 +40,7 @@ use super::domain::{DailyBar, ReportsViewModel};
 /// Date-range clicks reach the screen through `screen` (a weak handle);
 /// the selector keeps its generic callback shape.
 pub struct ReportsView {
+    pub tier: crate::appshell::LayoutTier,
     pub vm: Arc<ReportsViewModel>,
     pub apps_list: Entity<ListState<RepAppsDelegate>>,
     pub domains_list: Entity<ListState<RepDomainsDelegate>>,
@@ -112,6 +113,84 @@ impl RenderOnce for ReportsView {
         // keys (date filter in dashboard/ui/charts.rs), so non-matching
         // rows receive the same `None` they would have filtered to.
         let active = self.selection.active();
+        let tier = self.tier;
+        let list_height = px(tier.list_height_px());
+
+        // List cards are assembled once per render; Wide lays the first
+        // two side by side (third full width), other tiers stack them.
+        let list_cards: Vec<AnyElement> = vec![
+            RenderOnce::render(
+                Card {
+                    title: Some("All Apps".into()),
+                    children: vec![
+                        div()
+                            .relative()
+                            .h(list_height)
+                            .child(cmp::List::new(&self.apps_list))
+                            .child(
+                                ScrollableMask::new(
+                                    Axis::Vertical,
+                                    self.apps_list.read(cx).scroll_handle(),
+                                )
+                                .id("rep-apps-scroll-mask"),
+                            )
+                            .into_any_element(),
+                    ],
+                },
+                window,
+                cx,
+            )
+            .into_any_element(),
+            RenderOnce::render(
+                Card {
+                    title: Some("All Domains".into()),
+                    children: vec![
+                        div()
+                            .relative()
+                            .h(list_height)
+                            .child(cmp::List::new(&self.domains_list))
+                            .child(
+                                ScrollableMask::new(
+                                    Axis::Vertical,
+                                    self.domains_list.read(cx).scroll_handle(),
+                                )
+                                .id("rep-domains-scroll-mask"),
+                            )
+                            .into_any_element(),
+                    ],
+                },
+                window,
+                cx,
+            )
+            .into_any_element(),
+            RenderOnce::render(
+                Card {
+                    title: Some("All Titles".into()),
+                    children: vec![
+                        div()
+                            .relative()
+                            .h(list_height)
+                            .child(cmp::List::new(&self.titles_list))
+                            .child(
+                                ScrollableMask::new(
+                                    Axis::Vertical,
+                                    self.titles_list.read(cx).scroll_handle(),
+                                )
+                                .id("rep-titles-scroll-mask"),
+                            )
+                            .into_any_element(),
+                    ],
+                },
+                window,
+                cx,
+            )
+            .into_any_element(),
+        ];
+        let lists: Vec<AnyElement> = if tier.is_wide() {
+            cmp::two_up(list_cards)
+        } else {
+            list_cards
+        };
 
         v_flex()
             .gap_4()
@@ -247,81 +326,11 @@ impl RenderOnce for ReportsView {
                 )
                 .into_any_element(),
             )
-            .child(
-                RenderOnce::render(
-                    Card {
-                        title: Some("All Apps".into()),
-                        children: vec![
-                            div()
-                                .relative()
-                                .h(px(280.0))
-                                .child(cmp::List::new(&self.apps_list))
-                                .child(
-                                    ScrollableMask::new(
-                                        Axis::Vertical,
-                                        self.apps_list.read(cx).scroll_handle(),
-                                    )
-                                    .id("rep-apps-scroll-mask"),
-                                )
-                                .into_any_element(),
-                        ],
-                    },
-                    window,
-                    cx,
-                )
-                .into_any_element(),
-            )
-            .child(
-                RenderOnce::render(
-                    Card {
-                        title: Some("All Domains".into()),
-                        children: vec![
-                            div()
-                                .relative()
-                                .h(px(280.0))
-                                .child(cmp::List::new(&self.domains_list))
-                                .child(
-                                    ScrollableMask::new(
-                                        Axis::Vertical,
-                                        self.domains_list.read(cx).scroll_handle(),
-                                    )
-                                    .id("rep-domains-scroll-mask"),
-                                )
-                                .into_any_element(),
-                        ],
-                    },
-                    window,
-                    cx,
-                )
-                .into_any_element(),
-            )
-            .child(
-                RenderOnce::render(
-                    Card {
-                        title: Some("All Titles".into()),
-                        children: vec![
-                            div()
-                                .relative()
-                                .h(px(280.0))
-                                .child(cmp::List::new(&self.titles_list))
-                                .child(
-                                    ScrollableMask::new(
-                                        Axis::Vertical,
-                                        self.titles_list.read(cx).scroll_handle(),
-                                    )
-                                    .id("rep-titles-scroll-mask"),
-                                )
-                                .into_any_element(),
-                        ],
-                    },
-                    window,
-                    cx,
-                )
-                .into_any_element(),
-            )
+            .children(lists)
             .child(
                 h_flex()
                     .gap_2()
+                    .when(tier.is_compact(), |el| el.flex_wrap())
                     .child(
                         Button::new("export-csv")
                             .label("Export CSV")

@@ -74,6 +74,9 @@ async fn main() {
     // Active screen (Tab::code): App writes on tab switch, flows read
     // to defer fetches for hidden screens. Dashboard is the start tab.
     let active_tab = Arc::new(AtomicU8::new(Tab::Dashboard.code()));
+    // Sidebar pin (Auto at startup): the shell toggle writes it, every
+    // screen render reads it fresh to derive its layout tier.
+    let sidebar_pin = Arc::new(AtomicU8::new(wellbeing_gui::app::SidebarPin::Auto.code()));
     let state = Arc::new(AppState {
         mode,
         uid,
@@ -81,6 +84,7 @@ async fn main() {
         daemon_available: daemon_available.clone(),
         connection_status: connection_status.clone(),
         active_tab: active_tab.clone(),
+        sidebar_pin: sidebar_pin.clone(),
     });
 
     // Daemon presence → AppState connection status
@@ -168,6 +172,9 @@ async fn main() {
             let window_bounds = WindowBounds::centered(None, size(px(1000.), px(720.)), app);
             let window_options = WindowOptions {
                 window_bounds: Some(window_bounds),
+                // WCAG 1.4.10 reflow floor: vertical content must not
+                // scroll horizontally at 320px wide.
+                window_min_size: Some(size(px(320.), px(200.))),
                 kind: WindowKind::Normal,
                 is_movable: true,
                 is_resizable: true,
@@ -182,7 +189,8 @@ async fn main() {
                 // Dashboard screen entity: owns its VM receiver (spawned
                 // in its constructor, task stored — drop = cancel), its
                 // lists, and its pie charts. The shell embeds it below.
-                let dashboard_view = cx.new(|cx| DashboardScreen::new(dash_vm_rx, window, cx));
+                let dashboard_view =
+                    cx.new(|cx| DashboardScreen::new(dash_vm_rx, sidebar_pin.clone(), window, cx));
 
                 // Reports screen entity: same shape — owns its VM
                 // receiver, lists, daily-bar chart, date picker, the
@@ -193,6 +201,7 @@ async fn main() {
                         rep_vm_rx,
                         selected_range.clone(),
                         rep_refresh_tx.clone(),
+                        sidebar_pin.clone(),
                         window,
                         cx,
                     )
@@ -206,6 +215,7 @@ async fn main() {
                         pol_vm_rx,
                         policies_repo,
                         pol_refresh_tx.clone(),
+                        sidebar_pin.clone(),
                         window,
                         cx,
                     )

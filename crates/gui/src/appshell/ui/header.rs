@@ -6,6 +6,7 @@ use gpui_component::Sizable;
 use gpui_component::h_flex;
 use gpui_component::tab::{Tab, TabBar};
 
+use crate::appshell::domain::LayoutTier;
 use crate::appshell::domain::Tab as AppTab;
 use crate::theme::*;
 
@@ -13,8 +14,13 @@ use crate::theme::*;
 /// control on the right. The mode is detected from the process uid at
 /// startup (`RenderMode::detect`), so both segments are disabled — the
 /// control displays the detected mode, it does not switch it.
+///
+/// In Compact the version chip and the segmented control are hidden: at a
+/// 320px window the content column is ≈240–272px and title + chip + tabs
+/// cannot fit on one line without overflow.
 pub struct Header {
     pub tab: AppTab,
+    pub tier: LayoutTier,
     pub mode: SharedString,
 }
 
@@ -40,26 +46,30 @@ impl RenderOnce for Header {
                             .text_color(text_primary(cx))
                             .child(self.tab.label()),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .px(sp::XS)
-                            .py(px(1.0))
-                            .rounded(rad::sm())
-                            .bg(accent(cx))
-                            .text_color(cx.theme().accent_foreground)
-                            .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
-                    ),
+                    .when(!self.tier.is_compact(), |el| {
+                        el.child(
+                            div()
+                                .text_xs()
+                                .px(sp::XS)
+                                .py(px(1.0))
+                                .rounded(rad::sm())
+                                .bg(accent(cx))
+                                .text_color(cx.theme().accent_foreground)
+                                .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
+                        )
+                    }),
             )
-            .child(
-                TabBar::new("session-mode-tabs")
-                    .segmented()
-                    .small()
-                    .selected_index(if is_admin { 0 } else { 1 })
-                    .children([
-                        Tab::new().label("Admin").disabled(true),
-                        Tab::new().label("User").disabled(true),
-                    ]),
-            )
+            .when(!self.tier.is_compact(), |el| {
+                el.child(
+                    TabBar::new("session-mode-tabs")
+                        .segmented()
+                        .small()
+                        .selected_index(if is_admin { 0 } else { 1 })
+                        .children([
+                            Tab::new().label("Admin").disabled(true),
+                            Tab::new().label("User").disabled(true),
+                        ]),
+                )
+            })
     }
 }

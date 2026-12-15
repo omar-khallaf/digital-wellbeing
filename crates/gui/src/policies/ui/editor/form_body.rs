@@ -20,6 +20,7 @@ use crate::policies::ui::EmptyHint;
 
 #[cfg(feature = "gui-gpui")]
 pub(crate) struct FormBody {
+    pub tier: crate::appshell::LayoutTier,
     pub screen: WeakEntity<PoliciesScreen>,
     pub form: PolicyConfigForm,
     /// Shared VM (Arc bump per render); the form only reads the
@@ -47,6 +48,7 @@ impl RenderOnce for FormBody {
         let is_cat_target = self.is_cat_target;
         let is_domain_target = self.is_domain_target;
         let show_time_limit = self.show_time_limit;
+        let compact = self.tier.is_compact();
         let app_class_input = self.app_class_input;
         let domain_input = self.domain_input;
         let time_limit_input = self.time_limit_input;
@@ -72,6 +74,7 @@ impl RenderOnce for FormBody {
             .child(
                 h_flex()
                     .gap_2()
+                    .when(compact, |el| el.flex_wrap())
                     .child(
                         div()
                             .text_xs()
@@ -97,6 +100,7 @@ impl RenderOnce for FormBody {
             .child(
                 h_flex()
                     .gap_2()
+                    .when(compact, |el| el.flex_wrap())
                     .child(
                         div()
                             .text_xs()
@@ -126,6 +130,7 @@ impl RenderOnce for FormBody {
                     h_flex()
                         .w_full()
                         .gap_2()
+                        .when(compact, |el| el.flex_wrap())
                         .items_center()
                         .child(
                             div()
@@ -141,6 +146,7 @@ impl RenderOnce for FormBody {
                     h_flex()
                         .w_full()
                         .gap_2()
+                        .when(compact, |el| el.flex_wrap())
                         .items_center()
                         .child(
                             div()
@@ -226,6 +232,7 @@ impl RenderOnce for FormBody {
             .child(
                 h_flex()
                     .gap_2()
+                    .when(compact, |el| el.flex_wrap())
                     .items_center()
                     .child(
                         div()
@@ -245,6 +252,7 @@ impl RenderOnce for FormBody {
             .child(
                 h_flex()
                     .gap_2()
+                    .when(compact, |el| el.flex_wrap())
                     .items_center()
                     .child(
                         div()

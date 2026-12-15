@@ -1,8 +1,9 @@
 //! App shell rendering — sidebar navigation, header, content routing, and
 //! empty/loading states.
 //!
-//! All visual styling is sourced from the active `gpui_component` theme via
-//! `crate::theme`.
+//! The responsive layout (sidebar mode + tier) is derived fresh in render
+//! from `window.viewport_size()` and the shared sidebar-pin flag; no tier
+//! state is stored and no resize listener or render-time notify exists.
 
 mod content_area;
 mod header;
@@ -25,6 +26,7 @@ impl Render for App {
         let active = self.active_tab;
         let entity = cx.entity();
         let (bridge_label, bridge_connected) = self.bridge_status_label();
+        let (sidebar_mode, tier) = self.layout_at(window.viewport_size().width.as_f32());
 
         h_flex()
             .size_full()
@@ -32,6 +34,7 @@ impl Render for App {
             .child(RenderOnce::render(
                 Sidebar {
                     active,
+                    mode: sidebar_mode,
                     conn_label: self.connection_status_label().into(),
                     bridge_label: bridge_label.into(),
                     bridge_connected,
@@ -48,12 +51,13 @@ impl Render for App {
                     .child(RenderOnce::render(
                         Header {
                             tab: active,
+                            tier,
                             mode: mode.into(),
                         },
                         window,
                         cx,
                     ))
-                    .child(self.content_area(window, cx, active)),
+                    .child(self.content_area(window, cx, active, tier)),
             )
     }
 }

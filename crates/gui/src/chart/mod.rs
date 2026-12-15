@@ -186,6 +186,9 @@ pub(crate) struct BarHoverTooltip {
 /// drawn twice.
 pub struct DailyBarChart<T: HasBarData + Clone + 'static> {
     pub data: Vec<T>,
+    /// Plot height in px (tier-derived by the owning entity; 300px at
+    /// Regular/Wide, 220px in Compact — see `LayoutTier::daily_bar_height_px`).
+    pub height_px: f32,
     /// Hovered bar's date (app-side hover, see [`bar_index_at_x`]):
     /// its bar paints at full opacity, every other bar dims.
     pub(crate) hovered_date: Option<NaiveDate>,
@@ -312,7 +315,7 @@ impl<T: HasBarData + Clone + 'static> RenderOnce for DailyBarChart<T> {
             let mut plot = div()
                 .id("daily-bar-plot")
                 .relative()
-                .h(px(300.0))
+                .h(px(self.height_px))
                 .w_full()
                 .on_mouse_move(move |event: &MouseMoveEvent, _window, app| {
                     on_hover_move(event.position, app);
@@ -371,7 +374,7 @@ impl<T: HasBarData + Clone + 'static> RenderOnce for DailyBarChart<T> {
             }
 
             h_flex()
-                .h(px(300.0))
+                .h(px(self.height_px))
                 .gap_2()
                 .child(v_flex().w(px(28.0)).h_full().gap_0().children(axis_labels))
                 .child(
@@ -392,6 +395,9 @@ impl<T: HasBarData + Clone + 'static> RenderOnce for DailyBarChart<T> {
 /// subtree instead of the whole App window. State is pushed from the
 /// per-screen VM sync path (`sync_reports`).
 pub struct DailyBarChartView<T: HasBarData + Clone + 'static> {
+    /// Shared sidebar-pin flag; chart height is derived fresh from it
+    /// and the viewport width on every render (never stored synced).
+    sidebar_pin: Arc<std::sync::atomic::AtomicU8>,
     pub data: Vec<T>,
     /// Hovered bar index (app-side nearest-centre resolution, see
     /// [`bar_index_at_x`]); cleared on plot leave, and filtered
@@ -404,8 +410,9 @@ pub struct DailyBarChartView<T: HasBarData + Clone + 'static> {
 }
 
 impl<T: HasBarData + Clone + 'static> DailyBarChartView<T> {
-    pub fn new() -> Self {
+    pub fn new(sidebar_pin: Arc<std::sync::atomic::AtomicU8>) -> Self {
         Self {
+            sidebar_pin,
             data: Vec::new(),
             hovered: None,
             bounds: Rc::new(Cell::new(None)),
@@ -475,7 +482,9 @@ impl<T: HasBarData + Clone + 'static> DailyBarChartView<T> {
 
 impl<T: HasBarData + Clone + 'static> Default for DailyBarChartView<T> {
     fn default() -> Self {
-        Self::new()
+        Self::new(Arc::new(std::sync::atomic::AtomicU8::new(
+            crate::appshell::SidebarPin::Auto.code(),
+        )))
     }
 }
 
@@ -504,7 +513,13 @@ impl<T: HasBarData + Clone + 'static> Render for DailyBarChartView<T> {
             ),
             None => (None, None),
         };
+        let tier = crate::appshell::LayoutTier::resolve(
+            window.viewport_size().width.as_f32(),
+            crate::appshell::SidebarPin::load(&self.sidebar_pin),
+        )
+        .1;
         DailyBarChart {
+            height_px: tier.daily_bar_height_px(),
             data: self.data.clone(),
             hovered_date,
             tooltip,
@@ -923,12 +938,14 @@ mod tests {
     #[test]
     fn painted_bars_align_by_date_after_data_replace() {
         let d = |day: u32| NaiveDate::from_ymd_opt(2026, 12, day).unwrap();
-        let mut view = DailyBarChartView::<StubBar>::new();
-        view.data = vec![
-            StubBar { day: d(9) },
-            StubBar { day: d(10) },
-            StubBar { day: d(11) },
-        ];
+        let view = DailyBarChartView::<StubBar> {
+            data: vec![
+                StubBar { day: d(9) },
+                StubBar { day: d(10) },
+                StubBar { day: d(11) },
+            ],
+            ..Default::default()
+        };
         // Frames recorded for the old range, in paint order.
         view.centres.borrow_mut().extend([
             (d(8), 0.0, 20.0),

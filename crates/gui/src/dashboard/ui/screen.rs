@@ -38,6 +38,9 @@ pub struct DashboardScreen {
     /// Day-timeline hover/pin selection (screen-owned: the VM is
     /// replaced wholesale on publish, this state re-matches instead).
     selection: IntervalSelection,
+    /// Shared sidebar-pin flag (owned by `AppState`); the layout tier is
+    /// derived fresh from it and the viewport width on every render.
+    sidebar_pin: Arc<std::sync::atomic::AtomicU8>,
     /// Last painted track bounds for pointer hit-testing (see charts).
     track_bounds: TrackBoundsCell,
     track_focus: FocusHandle,
@@ -48,6 +51,7 @@ pub struct DashboardScreen {
 impl DashboardScreen {
     pub fn new(
         mut rx: watch::Receiver<Option<Arc<DashboardViewModel>>>,
+        sidebar_pin: Arc<std::sync::atomic::AtomicU8>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
@@ -94,6 +98,7 @@ impl DashboardScreen {
             pie_category_view,
             pie_domain_view,
             selection: IntervalSelection::default(),
+            sidebar_pin,
             track_bounds: new_track_bounds_cell(),
             track_focus,
             _vm_task,
@@ -291,9 +296,15 @@ impl DashboardScreen {
 
 impl Render for DashboardScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let tier = crate::appshell::LayoutTier::resolve(
+            window.viewport_size().width.as_f32(),
+            crate::appshell::SidebarPin::load(&self.sidebar_pin),
+        )
+        .1;
         match &self.vm {
             Some(vm) => RenderOnce::render(
                 DashboardView {
+                    tier,
                     vm: vm.clone(),
                     apps_list: self.apps_list.clone(),
                     titles_list: self.titles_list.clone(),

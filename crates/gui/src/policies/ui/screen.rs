@@ -33,6 +33,9 @@ use super::super::domain::{PoliciesViewModel, PolicyConfigForm, PolicyTarget};
 use super::PoliciesView;
 
 pub struct PoliciesScreen {
+    /// Shared sidebar-pin flag (owned by `AppState`); layout tier is
+    /// derived fresh from it and the viewport width on every render.
+    sidebar_pin: Arc<std::sync::atomic::AtomicU8>,
     vm: Option<Arc<PoliciesViewModel>>,
     pol_list: Entity<ListState<PolListDelegate>>,
     /// Live editing state for the policy editor (target + form).
@@ -71,6 +74,7 @@ impl PoliciesScreen {
         mut rx: watch::Receiver<Option<Arc<PoliciesViewModel>>>,
         policies_repo: PoliciesRepo,
         pol_refresh_tx: broadcast::Sender<()>,
+        sidebar_pin: Arc<std::sync::atomic::AtomicU8>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
@@ -168,6 +172,7 @@ impl PoliciesScreen {
         });
 
         Self {
+            sidebar_pin,
             vm: None,
             pol_list,
             policy_edit: None,
@@ -415,11 +420,17 @@ impl PoliciesScreen {
 
 impl Render for PoliciesScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let tier = crate::appshell::LayoutTier::resolve(
+            window.viewport_size().width.as_f32(),
+            crate::appshell::SidebarPin::load(&self.sidebar_pin),
+        )
+        .1;
         match &self.vm {
             Some(vm) => {
-                let editor = self.render_editor(window, cx, vm);
+                let editor = self.render_editor(window, cx, vm, tier);
                 RenderOnce::render(
                     PoliciesView {
+                        tier,
                         vm: vm.clone(),
                         pol_list: self.pol_list.clone(),
                         editor,

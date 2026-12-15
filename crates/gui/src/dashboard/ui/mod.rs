@@ -35,6 +35,7 @@ use super::viewmodel::compute_kpis;
 /// Timeline pointer/key events reach the screen through `screen`
 /// (a weak handle), upgraded and mutated only inside the handlers.
 pub struct DashboardView {
+    pub tier: crate::appshell::LayoutTier,
     pub vm: Arc<DashboardViewModel>,
     pub apps_list: Entity<ListState<DashAppsDelegate>>,
     pub titles_list: Entity<ListState<DashTitlesDelegate>>,
@@ -51,53 +52,165 @@ pub struct DashboardView {
 impl RenderOnce for DashboardView {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let kpis = compute_kpis(&self.vm);
+        let tier = self.tier;
+        let list_height = px(tier.list_height_px());
+
+        let stat_cards: Vec<AnyElement> = vec![
+            RenderOnce::render(
+                StatCard {
+                    value: format_duration(kpis.total_millis).into(),
+                    label: "Total Screen Time".into(),
+                    dot_color: Some(theme::primary(cx)),
+                },
+                window,
+                cx,
+            )
+            .into_any_element(),
+            RenderOnce::render(
+                StatCard {
+                    value: kpis.top_app.clone().into(),
+                    label: format!("Top App \u{B7} {}", format_duration(kpis.top_app_millis))
+                        .into(),
+                    dot_color: Some(theme::secondary(cx)),
+                },
+                window,
+                cx,
+            )
+            .into_any_element(),
+            RenderOnce::render(
+                StatCard {
+                    value: kpis.active_blocks.to_string().into(),
+                    label: "Active Blocks".into(),
+                    dot_color: Some(theme::danger(cx)),
+                },
+                window,
+                cx,
+            )
+            .into_any_element(),
+        ];
+        // Compact stacks the stat cards; Regular/Wide keep the row.
+        let stat_row: AnyElement = if tier.is_compact() {
+            v_flex().gap_4().children(stat_cards).into_any_element()
+        } else {
+            h_flex().gap_4().children(stat_cards).into_any_element()
+        };
+
+        let pie_cards: Vec<AnyElement> = vec![
+            RenderOnce::render(
+                Card {
+                    title: Some("By App".into()),
+                    children: vec![self.pie_app_view.clone().into_any_element()],
+                },
+                window,
+                cx,
+            )
+            .into_any_element(),
+            RenderOnce::render(
+                Card {
+                    title: Some("By Category".into()),
+                    children: vec![self.pie_category_view.clone().into_any_element()],
+                },
+                window,
+                cx,
+            )
+            .into_any_element(),
+            RenderOnce::render(
+                Card {
+                    title: Some("By Domain".into()),
+                    children: vec![self.pie_domain_view.clone().into_any_element()],
+                },
+                window,
+                cx,
+            )
+            .into_any_element(),
+        ];
+        // Wide lays the first two pies side by side (a narrow pie needs
+        // ~360px); the third keeps the full row. Other tiers stack.
+        let pies: Vec<AnyElement> = if tier.is_wide() {
+            cmp::two_up(pie_cards)
+        } else {
+            pie_cards
+        };
+
+        let list_cards: Vec<AnyElement> = vec![
+            RenderOnce::render(
+                Card {
+                    title: Some("Top Apps".into()),
+                    children: vec![
+                        div()
+                            .relative()
+                            .h(list_height)
+                            .child(cmp::List::new(&self.apps_list))
+                            .child(
+                                ScrollableMask::new(
+                                    Axis::Vertical,
+                                    self.apps_list.read(cx).scroll_handle(),
+                                )
+                                .id("dash-apps-scroll-mask"),
+                            )
+                            .into_any_element(),
+                    ],
+                },
+                window,
+                cx,
+            )
+            .into_any_element(),
+            RenderOnce::render(
+                Card {
+                    title: Some("Top Titles".into()),
+                    children: vec![
+                        div()
+                            .relative()
+                            .h(list_height)
+                            .child(cmp::List::new(&self.titles_list))
+                            .child(
+                                ScrollableMask::new(
+                                    Axis::Vertical,
+                                    self.titles_list.read(cx).scroll_handle(),
+                                )
+                                .id("dash-titles-scroll-mask"),
+                            )
+                            .into_any_element(),
+                    ],
+                },
+                window,
+                cx,
+            )
+            .into_any_element(),
+            RenderOnce::render(
+                Card {
+                    title: Some("Top Domains".into()),
+                    children: vec![
+                        div()
+                            .relative()
+                            .h(list_height)
+                            .child(cmp::List::new(&self.domains_list))
+                            .child(
+                                ScrollableMask::new(
+                                    Axis::Vertical,
+                                    self.domains_list.read(cx).scroll_handle(),
+                                )
+                                .id("dash-domains-scroll-mask"),
+                            )
+                            .into_any_element(),
+                    ],
+                },
+                window,
+                cx,
+            )
+            .into_any_element(),
+        ];
+        // Wide lays list cards two-up (first pair side by side, third
+        // full width); other tiers stack them as before.
+        let lists: Vec<AnyElement> = if tier.is_wide() {
+            cmp::two_up(list_cards)
+        } else {
+            list_cards
+        };
 
         v_flex()
             .gap_4()
-            .child(
-                h_flex()
-                    .gap_4()
-                    .child(
-                        RenderOnce::render(
-                            StatCard {
-                                value: format_duration(kpis.total_millis).into(),
-                                label: "Total Screen Time".into(),
-                                dot_color: Some(theme::primary(cx)),
-                            },
-                            window,
-                            cx,
-                        )
-                        .into_any_element(),
-                    )
-                    .child(
-                        RenderOnce::render(
-                            StatCard {
-                                value: kpis.top_app.clone().into(),
-                                label: format!(
-                                    "Top App \u{B7} {}",
-                                    format_duration(kpis.top_app_millis)
-                                )
-                                .into(),
-                                dot_color: Some(theme::secondary(cx)),
-                            },
-                            window,
-                            cx,
-                        )
-                        .into_any_element(),
-                    )
-                    .child(
-                        RenderOnce::render(
-                            StatCard {
-                                value: kpis.active_blocks.to_string().into(),
-                                label: "Active Blocks".into(),
-                                dot_color: Some(theme::danger(cx)),
-                            },
-                            window,
-                            cx,
-                        )
-                        .into_any_element(),
-                    ),
-            )
+            .child(stat_row)
             .child(
                 RenderOnce::render(
                     Card {
@@ -172,115 +285,8 @@ impl RenderOnce for DashboardView {
                 )
                 .into_any_element(),
             )
-            .child(
-                v_flex()
-                    .gap_4()
-                    .child(
-                        RenderOnce::render(
-                            Card {
-                                title: Some("By App".into()),
-                                children: vec![self.pie_app_view.clone().into_any_element()],
-                            },
-                            window,
-                            cx,
-                        )
-                        .into_any_element(),
-                    )
-                    .child(
-                        RenderOnce::render(
-                            Card {
-                                title: Some("By Category".into()),
-                                children: vec![self.pie_category_view.clone().into_any_element()],
-                            },
-                            window,
-                            cx,
-                        )
-                        .into_any_element(),
-                    )
-                    .child(
-                        RenderOnce::render(
-                            Card {
-                                title: Some("By Domain".into()),
-                                children: vec![self.pie_domain_view.clone().into_any_element()],
-                            },
-                            window,
-                            cx,
-                        )
-                        .into_any_element(),
-                    ),
-            )
-            .child(
-                RenderOnce::render(
-                    Card {
-                        title: Some("Top Apps".into()),
-                        children: vec![
-                            div()
-                                .relative()
-                                .h(px(280.0))
-                                .child(cmp::List::new(&self.apps_list))
-                                .child(
-                                    ScrollableMask::new(
-                                        Axis::Vertical,
-                                        self.apps_list.read(cx).scroll_handle(),
-                                    )
-                                    .id("dash-apps-scroll-mask"),
-                                )
-                                .into_any_element(),
-                        ],
-                    },
-                    window,
-                    cx,
-                )
-                .into_any_element(),
-            )
-            .child(
-                RenderOnce::render(
-                    Card {
-                        title: Some("Top Titles".into()),
-                        children: vec![
-                            div()
-                                .relative()
-                                .h(px(280.0))
-                                .child(cmp::List::new(&self.titles_list))
-                                .child(
-                                    ScrollableMask::new(
-                                        Axis::Vertical,
-                                        self.titles_list.read(cx).scroll_handle(),
-                                    )
-                                    .id("dash-titles-scroll-mask"),
-                                )
-                                .into_any_element(),
-                        ],
-                    },
-                    window,
-                    cx,
-                )
-                .into_any_element(),
-            )
-            .child(
-                RenderOnce::render(
-                    Card {
-                        title: Some("Top Domains".into()),
-                        children: vec![
-                            div()
-                                .relative()
-                                .h(px(280.0))
-                                .child(cmp::List::new(&self.domains_list))
-                                .child(
-                                    ScrollableMask::new(
-                                        Axis::Vertical,
-                                        self.domains_list.read(cx).scroll_handle(),
-                                    )
-                                    .id("dash-domains-scroll-mask"),
-                                )
-                                .into_any_element(),
-                        ],
-                    },
-                    window,
-                    cx,
-                )
-                .into_any_element(),
-            )
+            .children(pies)
+            .children(lists)
             .when(!self.vm.block_cards.is_empty(), |el| {
                 el.child(
                     RenderOnce::render(

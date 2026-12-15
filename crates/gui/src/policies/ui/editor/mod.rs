@@ -36,6 +36,7 @@ impl PoliciesScreen {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
         vm: &Arc<PoliciesViewModel>,
+        tier: crate::appshell::LayoutTier,
     ) -> AnyElement {
         let screen = cx.weak_entity();
         let (target, target_label, form) = match &self.policy_edit {
@@ -92,6 +93,7 @@ impl PoliciesScreen {
             )
             .child(RenderOnce::render(
                 FormBody {
+                    tier,
                     screen: screen.clone(),
                     form: form.clone(),
                     vm: vm.clone(),
@@ -121,6 +123,7 @@ impl PoliciesScreen {
             })
             .child(RenderOnce::render(
                 ScheduleSection {
+                    tier,
                     screen: screen.clone(),
                     form: form.clone(),
                     schedule_start_hour: self.schedule_start_hour.clone(),

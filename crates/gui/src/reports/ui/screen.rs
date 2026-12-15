@@ -37,6 +37,9 @@ use super::super::domain::{DailyBar, ReportsViewModel};
 use super::ReportsView;
 
 pub struct ReportsScreen {
+    /// Shared sidebar-pin flag (owned by `AppState`); layout tier is
+    /// derived fresh from it and the viewport width on every render.
+    sidebar_pin: Arc<std::sync::atomic::AtomicU8>,
     vm: Option<Arc<ReportsViewModel>>,
     apps_list: Entity<ListState<RepAppsDelegate>>,
     domains_list: Entity<ListState<RepDomainsDelegate>>,
@@ -79,6 +82,7 @@ impl ReportsScreen {
         mut rx: watch::Receiver<Option<Arc<ReportsViewModel>>>,
         selected_range: Arc<RwLock<DateRange>>,
         reports_refresh_tx: broadcast::Sender<()>,
+        sidebar_pin: Arc<std::sync::atomic::AtomicU8>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
@@ -88,7 +92,7 @@ impl ReportsScreen {
             cx.new(|cx| ListState::new(RepDomainsDelegate::new(Arc::new(Vec::new())), window, cx));
         let titles_list =
             cx.new(|cx| ListState::new(RepTitlesDelegate::new(Arc::new(Vec::new())), window, cx));
-        let daily_bar_view = cx.new(|_| DailyBarChartView::new());
+        let daily_bar_view = cx.new(|_| DailyBarChartView::new(sidebar_pin.clone()));
 
         // Calendar selection emits `Change` only for complete ranges
         // (pinned-rev `emit_change` gates on `is_complete()`), so a
@@ -117,6 +121,7 @@ impl ReportsScreen {
         });
 
         Self {
+            sidebar_pin,
             vm: None,
             apps_list,
             domains_list,
@@ -353,9 +358,15 @@ fn pending_range(date: Date) -> Option<DateRange> {
 
 impl Render for ReportsScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let tier = crate::appshell::LayoutTier::resolve(
+            window.viewport_size().width.as_f32(),
+            crate::appshell::SidebarPin::load(&self.sidebar_pin),
+        )
+        .1;
         match &self.vm {
             Some(vm) => RenderOnce::render(
                 ReportsView {
+                    tier,
                     vm: vm.clone(),
                     apps_list: self.apps_list.clone(),
                     domains_list: self.domains_list.clone(),

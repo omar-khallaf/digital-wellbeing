@@ -14,6 +14,7 @@ use crate::policies::domain::PolicyConfigForm;
 
 #[cfg(feature = "gui-gpui")]
 pub(crate) struct ScheduleSection {
+    pub tier: crate::appshell::LayoutTier,
     pub screen: WeakEntity<PoliciesScreen>,
     pub form: PolicyConfigForm,
     pub schedule_start_hour: Entity<InputState>,
@@ -25,6 +26,7 @@ pub(crate) struct ScheduleSection {
 #[cfg(feature = "gui-gpui")]
 impl RenderOnce for ScheduleSection {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let compact = self.tier.is_compact();
         let screen = self.screen;
         let form = self.form;
         let schedule_start_hour = self.schedule_start_hour;
@@ -63,6 +65,7 @@ impl RenderOnce for ScheduleSection {
                 let screen = screen.clone();
                 h_flex()
                     .gap_2()
+                    .when(compact, |el| el.flex_wrap())
                     .items_center()
                     .child(
                         div()
@@ -131,10 +134,17 @@ impl RenderOnce for ScheduleSection {
                     .child("Schedule (when this policy applies)"),
             )
             .children(empty_hint)
-            .child(h_flex().gap_1().items_center().children(day_buttons))
+            .child(
+                h_flex()
+                    .gap_1()
+                    .when(compact, |el| el.flex_wrap())
+                    .items_center()
+                    .children(day_buttons),
+            )
             .child(
                 h_flex()
                     .gap_2()
+                    .when(compact, |el| el.flex_wrap())
                     .items_center()
                     .child(
                         div()

@@ -42,6 +42,15 @@ pub mod rad {
     }
 }
 
+/// Content-area padding for a layout tier: `sp::MD` in Compact,
+/// `sp::LG` (the regular padding the tier math assumed) otherwise.
+pub fn content_padding(tier: crate::appshell::LayoutTier) -> gpui::Pixels {
+    match tier {
+        crate::appshell::LayoutTier::Compact => sp::MD,
+        crate::appshell::LayoutTier::Regular | crate::appshell::LayoutTier::Wide => sp::LG,
+    }
+}
+
 /// Read the live theme from any context that exposes `theme()`.
 ///
 /// `cx` here is anything implementing `gpui_component::theme::Theme`

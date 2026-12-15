@@ -27,6 +27,7 @@ use super::domain::PoliciesViewModel;
 /// entity, so no cross-entity update) and passed in as `editor`;
 /// header clicks reach the screen through `screen` (a weak handle).
 pub struct PoliciesView {
+    pub tier: crate::appshell::LayoutTier,
     pub vm: Arc<PoliciesViewModel>,
     pub pol_list: Entity<ListState<PolListDelegate>>,
     pub editor: AnyElement,
@@ -35,6 +36,16 @@ pub struct PoliciesView {
 
 impl RenderOnce for PoliciesView {
     fn render(self, window: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
+        // Wide caps the editor form at ~560px so it does not stretch
+        // unbounded with the window; the column stays single-column.
+        let editor: AnyElement = if self.tier.is_wide() {
+            div()
+                .max_w(gpui::px(560.0))
+                .child(self.editor)
+                .into_any_element()
+        } else {
+            self.editor
+        };
         v_flex()
             .gap_4()
             .child(
@@ -58,7 +69,7 @@ impl RenderOnce for PoliciesView {
                 )
                 .into_any_element(),
             )
-            .child(self.editor)
+            .child(editor)
             .child(
                 RenderOnce::render(
                     CategoriesSection {

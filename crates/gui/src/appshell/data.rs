@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 use gpui::prelude::*;
 use gpui::*;
 
-use super::domain::{AppState, Tab};
+use super::domain::{AppState, LayoutTier, SidebarMode, SidebarPin, Tab};
 use crate::dashboard;
 use crate::policies;
 use crate::reports;
@@ -101,6 +101,28 @@ impl App {
                     .update(cx, |screen, _cx| screen.request_refresh());
             }
         }
+        cx.notify();
+    }
+
+    /// Current sidebar pin (read fresh from the shared flag).
+    pub(crate) fn sidebar_pin(&self) -> SidebarPin {
+        SidebarPin::load(&self.state.sidebar_pin)
+    }
+
+    /// `(effective sidebar mode, layout tier)` for a window width —
+    /// derived fresh, never stored.
+    pub(crate) fn layout_at(&self, window_width_px: f32) -> (SidebarMode, LayoutTier) {
+        LayoutTier::resolve(window_width_px, self.sidebar_pin())
+    }
+
+    /// Sidebar toggle click (event handler, never render): pin to the
+    /// opposite of the mode effective at `window_width_px`, then repaint
+    /// the shell once. Child screens re-derive their tier from the same
+    /// shared flag on the next frame.
+    pub fn toggle_sidebar_pin(&mut self, window_width_px: f32, cx: &mut Context<'_, Self>) {
+        self.sidebar_pin()
+            .toggled(window_width_px)
+            .store(&self.state.sidebar_pin);
         cx.notify();
     }
 
