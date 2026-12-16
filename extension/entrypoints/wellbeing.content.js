@@ -21,6 +21,9 @@ export default defineContentScript({
     const OVERLAY_ID = 'wellbeing-block-overlay';
 
     let blockedState = null;
+    // Incremented by every apply/remove push, so a pull that raced a
+    // push can tell its response is stale and drop it.
+    let blockStateGeneration = 0;
     let overlayElement = null;
     let overlayObserver = null;
     let isApplyingOverlay = false;
@@ -118,6 +121,7 @@ export default defineContentScript({
     }
 
     function applyBlock(message) {
+      blockStateGeneration += 1;
       if (location.hostname !== message.host) {
         blockedState = null;
         removeOverlay();
@@ -128,6 +132,7 @@ export default defineContentScript({
     }
 
     function removeBlock() {
+      blockStateGeneration += 1;
       blockedState = null;
       removeOverlay();
     }
@@ -155,16 +160,29 @@ export default defineContentScript({
     });
 
     async function pullBlockState() {
+      const generation = blockStateGeneration;
       try {
         const response = await browser.runtime.sendMessage({
           type: 'get_block_state',
           host: location.hostname,
         });
+        // A push landed while this pull was in flight; trust it, not
+        // the possibly older snapshot this pull carries.
+        if (generation !== blockStateGeneration) return;
         if (response && response.blocked) {
           applyBlock({ host: response.host, reason: response.reason });
+        } else if (response && response.blocked === false) {
+          removeBlock();
         }
       } catch (_) {}
     }
     pullBlockState();
+    // Re-pull on return to the page: heals lost pushes without polling.
+    window.addEventListener('pageshow', () => {
+      pullBlockState();
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') pullBlockState();
+    });
   },
 });

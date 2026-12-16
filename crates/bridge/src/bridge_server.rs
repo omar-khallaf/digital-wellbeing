@@ -23,6 +23,7 @@ use zbus::Connection;
 use zvariant::OwnedValue;
 
 use crate::bus_resolution::BusKind;
+use crate::daemon_client::SnapshotRequest;
 use crate::domain::{FocusedDomain, TabId};
 use crate::extension_msg::{DaemonStatusMessage, ExtensionMsg, parse_extension_message};
 use crate::focused::SharedFocusedState;
@@ -154,10 +155,14 @@ pub struct LinkState {
     system: Mutex<Option<Connection>>,
     session: Mutex<Option<Connection>>,
     /// Last `daemon_status` value handed to the extension port.
-    /// Starts at `Some(false)`: the extension assumes disconnected
-    /// until told otherwise, so the initial false is never sent and
-    /// only transitions are reported.
+    /// Starts at `None` so the first notify always sends the initial
+    /// status on a fresh port, even when it is `false`.
     sent_daemon_status: Mutex<Option<bool>>,
+    /// Sender to the live forwarder task's snapshot-request channel,
+    /// replaced on every subscription spawn (bus switch installs a
+    /// fresh receiver; the old forwarder is aborted). `None` when no
+    /// forwarder exists.
+    snapshot_sender: Mutex<Option<mpsc::Sender<SnapshotRequest>>>,
 }
 
 impl LinkState {
@@ -168,7 +173,40 @@ impl LinkState {
             selected: Mutex::new(None),
             system: Mutex::new(None),
             session: Mutex::new(None),
-            sent_daemon_status: Mutex::new(Some(false)),
+            sent_daemon_status: Mutex::new(None),
+            snapshot_sender: Mutex::new(None),
+        }
+    }
+
+    /// Install the snapshot-request sender of the forwarder just
+    /// spawned for the selected connection.
+    pub fn set_snapshot_sender(&self, sender: Option<mpsc::Sender<SnapshotRequest>>) {
+        *self
+            .snapshot_sender
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = sender;
+    }
+
+    /// Ask the live forwarder to fetch a fresh snapshot. Never blocks:
+    /// a full channel means a fetch is already pending or queued, so
+    /// the request coalesces into it. Returns false when no forwarder
+    /// is installed or its receiver is gone.
+    pub fn request_snapshot(&self) -> bool {
+        let sender = self
+            .snapshot_sender
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let Some(sender) = sender else {
+            return false;
+        };
+        match sender.try_send(SnapshotRequest::Fetch) {
+            Ok(()) => true,
+            Err(mpsc::error::TrySendError::Full(_)) => true,
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                self.set_snapshot_sender(None);
+                false
+            }
         }
     }
 
@@ -339,6 +377,18 @@ pub async fn apply_extension_message(
             let cleared_tab = focused.cleared_tab(tab);
             Ok(link.emit_unfocus(cleared_tab).await)
         }
+        ExtensionMsg::SyncRequest => {
+            if !link.is_registered() {
+                Ok(EmitOutcome::NotRegistered)
+            } else if link.selected().is_none() {
+                Ok(EmitOutcome::NoDaemonBus)
+            } else if link.request_snapshot() {
+                // Queued, or coalesced into an already pending fetch.
+                Ok(EmitOutcome::Emitted)
+            } else {
+                Ok(EmitOutcome::NoDaemonBus)
+            }
+        }
     }
 }
 
@@ -411,11 +461,21 @@ mod tests {
 
     #[test]
     fn notify_daemon_status_sends_only_on_change() {
-        // Given a fresh link: emit gate closed, initial status false.
+        // Given a fresh link: emit gate closed, no status sent yet.
         let link = LinkState::new();
         let (outbound, mut frames) = mpsc::channel(4);
 
-        // When notify runs on the fresh link, Then no frame is sent.
+        // When notify runs on the fresh link, Then the initial false
+        // status is sent (each port learns the baseline).
+        link.notify_daemon_status(&outbound);
+        assert_eq!(
+            frames
+                .try_recv()
+                .expect("initial false daemon_status frame"),
+            r#"{"type":"daemon_status","connected":false}"#
+        );
+
+        // When notify repeats with no transition, Then nothing is sent.
         link.notify_daemon_status(&outbound);
         assert!(frames.try_recv().is_err());
 
@@ -439,6 +499,88 @@ mod tests {
             frames.try_recv().expect("false daemon_status frame"),
             r#"{"type":"daemon_status","connected":false}"#
         );
+    }
+
+    #[test]
+    fn request_snapshot_coalesces_when_channel_full() {
+        // Given a capacity-1 snapshot channel already holding a fetch.
+        let link = LinkState::new();
+        let (sender, mut requests) = mpsc::channel(1);
+        link.set_snapshot_sender(Some(sender));
+        assert!(link.request_snapshot());
+
+        // When another request arrives, Then it coalesces (true) and
+        // still exactly one fetch is queued.
+        assert!(link.request_snapshot());
+        assert_eq!(
+            requests.try_recv().expect("queued fetch"),
+            SnapshotRequest::Fetch
+        );
+        assert!(requests.try_recv().is_err());
+    }
+
+    #[test]
+    fn request_snapshot_without_forwarder_is_false() {
+        // Given no forwarder installed.
+        let link = LinkState::new();
+
+        // When a snapshot is requested, Then it reports no forwarder.
+        assert!(!link.request_snapshot());
+    }
+
+    #[tokio::test]
+    async fn sync_request_queues_fetch_when_registered() {
+        // Given a registered, selected link with a live forwarder.
+        let link = Arc::new(LinkState::new());
+        link.set_selected(Some(BusKind::Session));
+        link.set_registered(true);
+        let (sender, mut requests) = mpsc::channel(1);
+        link.set_snapshot_sender(Some(sender));
+        let focused = SharedFocusedState::new();
+
+        // When the extension asks for a sync, Then a fetch is queued.
+        let outcome = apply_extension_message(r#"{"type":"sync_request"}"#, &focused, &link)
+            .await
+            .expect("sync_request parses");
+        assert_eq!(outcome, EmitOutcome::Emitted);
+        assert_eq!(
+            requests.try_recv().expect("queued fetch"),
+            SnapshotRequest::Fetch
+        );
+    }
+
+    #[tokio::test]
+    async fn sync_request_without_registration_is_gated() {
+        // Given an unregistered link.
+        let link = Arc::new(LinkState::new());
+        let focused = SharedFocusedState::new();
+
+        // When the extension asks for a sync, Then it is gated off.
+        let outcome = apply_extension_message(r#"{"type":"sync_request"}"#, &focused, &link)
+            .await
+            .expect("sync_request parses");
+        assert_eq!(outcome, EmitOutcome::NotRegistered);
+    }
+
+    #[tokio::test]
+    async fn sync_request_without_bus_or_forwarder_is_no_daemon_bus() {
+        // Given a registered link with no bus selected, then one
+        // selected but with no live forwarder.
+        let focused = SharedFocusedState::new();
+        let link = Arc::new(LinkState::new());
+        link.set_registered(true);
+
+        // When sync is requested, Then each gap reports NoDaemonBus.
+        let outcome = apply_extension_message(r#"{"type":"sync_request"}"#, &focused, &link)
+            .await
+            .expect("sync_request parses");
+        assert_eq!(outcome, EmitOutcome::NoDaemonBus);
+
+        link.set_selected(Some(BusKind::Session));
+        let outcome = apply_extension_message(r#"{"type":"sync_request"}"#, &focused, &link)
+            .await
+            .expect("sync_request parses");
+        assert_eq!(outcome, EmitOutcome::NoDaemonBus);
     }
 
     #[tokio::test]

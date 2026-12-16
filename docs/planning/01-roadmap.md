@@ -336,9 +336,13 @@ and let the daemon subscribe.
       the host and the block reason only (no countdown / time-remaining);
       a MutationObserver watchdog rebuilds it if removed. When unblocked,
       the overlay is removed — the page underneath stays intact, no
-      reload. Known v1 gap: a block that began while the extension/bridge
-      was disconnected re-applies only on the next block transition or
-      tab navigation (accepted).
+      reload. On register/connect/reconnect the bridge fetches
+      `GetBlockedDomains` and sends a full `blocked_domains_sync`
+      snapshot (empty = clear); the extension can also request one via
+      `sync_request` (SW startup/content pull), and the reply replaces
+      the blocked set wholesale. Residual: an event missed while fully
+      connected on a tab never left stays stale until the next
+      handshake/sync-request/activity trigger.
 - [x] **Graceful degradation:** If the bridge is not running (no native
       messaging port), the extension operates in passive mode — no tracking, no
       blocking. Shows a status indicator (MV3 action badge `OFF` while

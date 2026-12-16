@@ -285,11 +285,24 @@ fn wait_for_daemon_status_frame(frames: &Receiver<String>, step: &str) {
     }
 }
 
+const PINNED_SYNC_FRAME: &str =
+    r#"{"type":"blocked_domains_sync","domains":[{"domain":"example.com","reason":4}]}"#;
+const SYNC_REQUEST_FRAME: &str = r#"{"type":"sync_request"}"#;
+
 fn wait_for_pinned_frame(frames: &Receiver<String>, step: &str) {
     let deadline = Instant::now() + WAIT_TIMEOUT;
     loop {
         match frames.recv_timeout(POLL_INTERVAL) {
             Ok(text) => {
+                // Handshake/on-demand snapshots interleave with the
+                // per-domain frames; they are not the pinned oracle.
+                if text.starts_with(r#"{"type":"blocked_domains_sync""#) {
+                    assert!(
+                        Instant::now() < deadline,
+                        "{step}: no domain_blocked frame within {WAIT_TIMEOUT:?}"
+                    );
+                    continue;
+                }
                 assert_eq!(
                     text, PINNED_BLOCKED_FRAME,
                     "{step}: expected pinned domain_blocked frame, got {text}"
@@ -302,6 +315,26 @@ fn wait_for_pinned_frame(frames: &Receiver<String>, step: &str) {
             ),
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                 panic!("{step}: bridge stdout closed before the pinned frame arrived")
+            }
+        }
+    }
+}
+
+fn wait_for_sync_frame(frames: &Receiver<String>, step: &str) {
+    let deadline = Instant::now() + WAIT_TIMEOUT;
+    loop {
+        match frames.recv_timeout(POLL_INTERVAL) {
+            Ok(text) if text == PINNED_SYNC_FRAME => return,
+            Ok(_) => assert!(
+                Instant::now() < deadline,
+                "{step}: no blocked_domains_sync frame within {WAIT_TIMEOUT:?}"
+            ),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => assert!(
+                Instant::now() < deadline,
+                "{step}: no blocked_domains_sync frame within {WAIT_TIMEOUT:?}"
+            ),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                panic!("{step}: bridge stdout closed before the sync frame arrived")
             }
         }
     }
@@ -388,6 +421,11 @@ async fn session_bus_full_domain_blocked_flow() {
     wait_for_pinned_frame(&fake.frames, "step 2 focus");
     wait_for_blocked_presence(&client, true, "step 2 focus").await;
     eprintln!("step 2 focus: pinned domain_blocked frame received, blocked entry present");
+
+    // Step 2b: on-demand sync_request ⇒ fresh snapshot frame.
+    fake.send_json(SYNC_REQUEST_FRAME);
+    wait_for_sync_frame(&fake.frames, "step 2b sync_request");
+    eprintln!("step 2b sync_request: pinned blocked_domains_sync frame received");
 
     // Step 3: unfocus ⇒ blocked entry cleared (deterministic assert).
     fake.send_json(UNFOCUS_FRAME);

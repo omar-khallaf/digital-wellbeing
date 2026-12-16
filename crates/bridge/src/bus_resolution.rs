@@ -29,6 +29,7 @@ use zbus::Connection;
 
 use crate::bridge_server::{BridgeService, LinkState};
 use crate::daemon_client;
+use crate::extension_msg::BlockedDomainsSyncMessage;
 use crate::focused::SharedFocusedState;
 
 /// Which bus a connection belongs to.
@@ -191,28 +192,72 @@ async fn select_daemon_bus(link: &LinkState) -> Option<BusKind> {
     }
 }
 
+/// Total `RegisterBridge` attempts per registration pass.
+const REGISTER_MAX_ATTEMPTS: u32 = 5;
+/// First retry delay; doubles per failed attempt, capped.
+const REGISTER_BACKOFF_BASE: Duration = Duration::from_millis(100);
+const REGISTER_BACKOFF_CAP: Duration = Duration::from_secs(1);
+
+/// Delay before retrying after failed attempt `attempt` (0-based),
+/// or `None` when the attempt budget is spent. Bounded total
+/// (≤1.5s) so the watcher pump is never stalled unboundedly; the
+/// retry exists because a failed register with an unchanged owner
+/// produces no further `NameOwnerChanged` to retry on.
+fn register_retry_delay(attempt: u32) -> Option<Duration> {
+    if attempt + 1 >= REGISTER_MAX_ATTEMPTS {
+        return None;
+    }
+    let factor = 1u32.checked_shl(attempt).unwrap_or(u32::MAX);
+    Some(
+        REGISTER_BACKOFF_BASE
+            .checked_mul(factor)
+            .unwrap_or(REGISTER_BACKOFF_CAP)
+            .min(REGISTER_BACKOFF_CAP),
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "registration context is threaded explicitly; a config struct would hide the wiring"
+)]
 async fn register_on(
     link: &LinkState,
     focused: &SharedFocusedState,
     kind: BusKind,
     outbound: &mpsc::Sender<String>,
+    token: &CancellationToken,
 ) -> bool {
     let Some(conn) = link.connection_for(kind) else {
         return false;
     };
-    match daemon_client::register_with_daemon(&conn).await {
-        Ok(()) => {
-            link.set_registered(true);
-            link.notify_daemon_status(outbound);
-            info!(?kind, "registered with daemon");
-            link.resync_emit(focused).await;
-            true
-        }
-        Err(e) => {
-            link.set_registered(false);
-            link.notify_daemon_status(outbound);
-            warn!(?kind, error = %e, "RegisterBridge failed; NameOwnerChanged will retry");
-            false
+    let mut attempt = 0u32;
+    loop {
+        match daemon_client::register_with_daemon(&conn).await {
+            Ok(()) => {
+                link.set_registered(true);
+                link.notify_daemon_status(outbound);
+                info!(?kind, "registered with daemon");
+                link.resync_emit(focused).await;
+                // Handshake snapshot: the forwarder (subscribed before
+                // register on every path that reaches here) owns the
+                // fetch+send on this same connection.
+                link.request_snapshot();
+                return true;
+            }
+            Err(e) => {
+                let Some(delay) = register_retry_delay(attempt) else {
+                    link.set_registered(false);
+                    link.notify_daemon_status(outbound);
+                    warn!(?kind, error = %e, attempt, "RegisterBridge failed after retries; NameOwnerChanged will retry");
+                    return false;
+                };
+                warn!(?kind, error = %e, attempt, ?delay, "RegisterBridge failed; retrying");
+                sleep_or_cancel(token, delay).await;
+                if token.is_cancelled() {
+                    return false;
+                }
+                attempt += 1;
+            }
         }
     }
 }
@@ -229,12 +274,22 @@ async fn spawn_subscription(
     token: &CancellationToken,
 ) -> Option<JoinHandle<()>> {
     let conn = link.connection_for(kind)?;
-    match daemon_client::subscribe_domain_blocked(conn, outbound.clone(), token.clone()).await {
+    // Capacity 1: a second request while one is queued coalesces in
+    // `request_snapshot` instead of piling up fetches. Installing the
+    // sender here (under the subscription slot lock) is what gives a
+    // bus-switched forwarder fresh receiver wiring; the aborted
+    // predecessor's receiver is dropped with its task.
+    let (sync_tx, sync_rx) = mpsc::channel(1);
+    link.set_snapshot_sender(Some(sync_tx));
+    match daemon_client::subscribe_domain_blocked(conn, outbound.clone(), sync_rx, token.clone())
+        .await
+    {
         Ok(handle) => {
             info!(?kind, "subscribed to DomainBlocked");
             Some(handle)
         }
         Err(e) => {
+            link.set_snapshot_sender(None);
             warn!(?kind, error = %e, "DomainBlocked subscription failed");
             None
         }
@@ -282,6 +337,25 @@ async fn ensure_subscription(
     }
 }
 
+/// Enqueue the empty snapshot that clears every extension block.
+async fn send_empty_snapshot(outbound: &mpsc::Sender<String>, token: &CancellationToken) {
+    let frame = match BlockedDomainsSyncMessage::empty().to_json() {
+        Ok(frame) => frame,
+        Err(e) => {
+            warn!(error = %e, "empty blocked_domains_sync serialization failed; not sent");
+            return;
+        }
+    };
+    tokio::select! {
+        _ = token.cancelled() => {}
+        sent = outbound.send(frame) => {
+            if sent.is_err() {
+                warn!("outbound frame queue closed; empty snapshot not sent");
+            }
+        }
+    }
+}
+
 async fn execute_watcher_action(
     action: WatcherAction,
     kind: BusKind,
@@ -295,17 +369,24 @@ async fn execute_watcher_action(
         WatcherAction::Ignore => {}
         WatcherAction::MarkUnregistered => {
             link.set_registered(false);
+            // Confirmed daemon loss: clear every block in the
+            // extension. Sent directly from the watcher because the
+            // forwarder's stream dies with the daemon. Race: a signal
+            // the forwarder buffered just before the loss could still
+            // be enqueued after this clear; the reconnect handshake
+            // snapshot is authoritative and repairs any residue.
+            send_empty_snapshot(outbound, token).await;
             link.notify_daemon_status(outbound);
             info!(?kind, "daemon disappeared; emission gated, bus retained");
         }
         WatcherAction::Register { subscribe: true } => {
             link.set_selected(Some(kind));
             replace_subscription(slot, link, kind, outbound, token).await;
-            register_on(link, focused, kind, outbound).await;
+            register_on(link, focused, kind, outbound, token).await;
         }
         WatcherAction::Register { subscribe: false } => {
             ensure_subscription(slot, link, kind, outbound, token).await;
-            register_on(link, focused, kind, outbound).await;
+            register_on(link, focused, kind, outbound, token).await;
         }
         WatcherAction::ReRegister => {
             link.set_registered(false);
@@ -313,7 +394,7 @@ async fn execute_watcher_action(
                 ?kind,
                 "daemon restarted; re-registering without resubscribing"
             );
-            register_on(link, focused, kind, outbound).await;
+            register_on(link, focused, kind, outbound, token).await;
         }
     }
 }
@@ -480,7 +561,7 @@ pub async fn run(
             info!(?kind, "daemon found");
             link.set_selected(Some(kind));
             replace_subscription(&slot, &link, kind, &outbound, &token).await;
-            register_on(&link, &focused, kind, &outbound).await;
+            register_on(&link, &focused, kind, &outbound, &token).await;
         }
         None => {
             link.notify_daemon_status(&outbound);
@@ -611,6 +692,56 @@ mod tests {
             watcher_action(OwnerChange::Restarted, false, true),
             WatcherAction::ReRegister
         );
+    }
+
+    #[tokio::test]
+    async fn mark_unregistered_clears_blocks_then_reports_status() {
+        // Given a registered, selected link.
+        let link = Arc::new(LinkState::new());
+        link.set_registered(true);
+        link.set_selected(Some(BusKind::Session));
+        let (outbound, mut frames) = mpsc::channel(4);
+        let slot: SubscriptionSlot = Arc::new(tokio::sync::Mutex::new(None));
+
+        // When the daemon disappears, Then the empty snapshot precedes
+        // the daemon_status false frame.
+        execute_watcher_action(
+            WatcherAction::MarkUnregistered,
+            BusKind::Session,
+            &link,
+            &SharedFocusedState::new(),
+            &outbound,
+            &CancellationToken::new(),
+            &slot,
+        )
+        .await;
+        assert_eq!(
+            frames.try_recv().expect("empty sync frame"),
+            r#"{"type":"blocked_domains_sync","domains":[]}"#
+        );
+        assert_eq!(
+            frames.try_recv().expect("daemon_status frame"),
+            r#"{"type":"daemon_status","connected":false}"#
+        );
+        assert!(!link.is_registered());
+    }
+
+    #[test]
+    fn register_retry_backoff_is_bounded_and_capped() {
+        // Given failed attempts 0..4 of a 5-attempt budget.
+        // Then delays double from the base and respect the cap, and
+        // the budget ends with no further delay.
+        assert_eq!(register_retry_delay(0), Some(Duration::from_millis(100)));
+        assert_eq!(register_retry_delay(1), Some(Duration::from_millis(200)));
+        assert_eq!(register_retry_delay(2), Some(Duration::from_millis(400)));
+        assert_eq!(register_retry_delay(3), Some(Duration::from_millis(800)));
+        assert_eq!(register_retry_delay(4), None);
+
+        // Total bounded stall across all retries.
+        let total: Duration = (0..REGISTER_MAX_ATTEMPTS)
+            .filter_map(register_retry_delay)
+            .sum();
+        assert_eq!(total, Duration::from_millis(1500));
     }
 
     /// Counts live forwarder tasks; dropping the guard (task end or

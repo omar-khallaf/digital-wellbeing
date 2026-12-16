@@ -25,7 +25,11 @@ export default defineBackground({
     // True once an unfocus has been sent for the current episode in
     // which no browser window is focused; reset on any focus send.
     let unfocusReported = false;
-    const blockedHosts = new Map();
+    let blockedHosts = new Map();
+    // Serializes port-message handling in frame order: handlers await
+    // tabs.query(), so a stale delta could otherwise land after a
+    // newer snapshot.
+    let portMessageChain = Promise.resolve();
     let reconnectAttempt = 0;
     let reconnectTimer = null;
     // Fail-closed gate: starts false. The Chromium startup branch below
@@ -172,6 +176,55 @@ export default defineBackground({
       }
     }
 
+    async function reapplyBlockToAllTabs() {
+      const tabs = await browser.tabs.query({});
+      for (const tab of tabs) {
+        // Firefox gate (spec §5): skip private-window tabs when not allowed.
+        // No-op on Chromium (flag never cleared there).
+        if (tab.incognito && !allowedIncognitoAccess) continue;
+        reapplyBlockToTab(tab);
+      }
+    }
+
+    async function handleBlockedDomainsSync(message) {
+      if (!Array.isArray(message.domains)) return;
+      const nextBlockedHosts = new Map();
+      for (const entry of message.domains) {
+        if (!entry || typeof entry.domain !== 'string' || !entry.domain) continue;
+        if (typeof entry.reason !== 'number' || !Number.isFinite(entry.reason)) continue;
+        nextBlockedHosts.set(entry.domain, { reason: entry.reason });
+      }
+      // Replace wholesale (empty snapshot clears all) before any
+      // await, so no reapply can observe a half-updated map.
+      blockedHosts = nextBlockedHosts;
+      await reapplyBlockToAllTabs();
+    }
+
+    async function handleDaemonStatus(message) {
+      daemonConnected = message.connected === true;
+      if (daemonConnected) {
+        setBadgeConnected();
+        return;
+      }
+      // Confirmed daemon loss: fail open like the plugin, instead of
+      // keeping stale overlays. A mere port disconnect retains the
+      // map (see onDisconnect) and resyncs on reconnect.
+      setBadgeDisconnected();
+      blockedHosts = new Map();
+      await reapplyBlockToAllTabs();
+    }
+
+    async function handlePortMessage(message) {
+      if (!message) return;
+      if (message.type === 'daemon_status') {
+        await handleDaemonStatus(message);
+      } else if (message.type === 'domain_blocked') {
+        await handleDomainBlocked(message);
+      } else if (message.type === 'blocked_domains_sync') {
+        await handleBlockedDomainsSync(message);
+      }
+    }
+
     async function rebuildStateFromBrowser() {
       activeTabPerWindow.clear();
       const tabs = await browser.tabs.query({});
@@ -218,16 +271,11 @@ export default defineBackground({
         reportForeground();
       }
       port.onMessage.addListener((message) => {
-        if (!message) return;
-        if (message.type === 'daemon_status') {
-          daemonConnected = message.connected === true;
-          if (daemonConnected) setBadgeConnected();
-          else setBadgeDisconnected();
-        } else if (message.type === 'domain_blocked') {
-          handleDomainBlocked(message).catch((error) =>
-            console.warn('Digital Wellbeing: domain_blocked handling failed', error),
+        portMessageChain = portMessageChain
+          .then(() => handlePortMessage(message))
+          .catch((error) =>
+            console.warn('Digital Wellbeing: bridge message handling failed', error),
           );
-        }
       });
       port.onDisconnect.addListener(() => {
         if (browser.runtime.lastError) {
@@ -238,6 +286,10 @@ export default defineBackground({
         setBadgeDisconnected();
         scheduleReconnect();
       });
+      // Fresh snapshot on every port; the bridge coalesces repeats.
+      // Covers a port that survived a service-worker restart, where
+      // no handshake snapshot follows.
+      sendToBridge({ type: 'sync_request' });
     }
 
     browser.tabs.onActivated.addListener(async (info) => {
@@ -321,6 +373,9 @@ export default defineBackground({
         return;
       }
       if (message.type === 'get_block_state') {
+        // Fire-and-forget: answer from the current map immediately;
+        // the bridge's snapshot reply heals a stale map.
+        sendToBridge({ type: 'sync_request' });
         const blocked = blockedHosts.get(message.host);
         if (blocked) {
           sendResponse({ type: 'block_state', host: message.host, blocked: true, reason: blocked.reason });

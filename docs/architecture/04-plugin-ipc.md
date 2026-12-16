@@ -98,11 +98,15 @@ plugin discovers this state by two complementary mechanisms:
 
 1. BlockedApps property — readable at any time. Returns all currently blocked
    apps with their block details (policy_id, reason, blocked_since,
-   available_actions). The plugin reads this on startup, on reconnect, and
-   periodically for reconciliation.
+   available_actions). The plugin reads this on startup and on reconnect
+   (the register reply); there is no periodic polling.
 2. BlockedAppsChanged signal — emitted whenever a block is added or removed for
    an app. The plugin subscribes to this signal for low-latency state updates
    without polling.
+
+The bridge/extension pair mirrors this for domains: `GetBlockedDomains`
+snapshot on register/reconnect or extension `sync_request`, plus forwarded
+`DomainBlocked` events — likewise no periodic polling.
 
 ```mermaid
 stateDiagram-v2

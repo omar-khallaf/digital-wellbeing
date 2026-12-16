@@ -1,14 +1,16 @@
 //! Extension ↔ bridge JSON schema (Q15) and boundary validation.
 //!
-//! Inbound: `{"type":"focus","domain":…,"tabId":…,"windowId":…}` and
-//! `{"type":"unfocus","tabId":…,"windowId":…}` (no domain).
+//! Inbound: `{"type":"focus","domain":…,"tabId":…,"windowId":…}`,
+//! `{"type":"unfocus","tabId":…,"windowId":…}` (no domain), and
+//! `{"type":"sync_request"}` (no fields).
 //! Outbound: `{"type":"domain_blocked","domain":…,"blocked":bool,
-//! "reason":<u8>}` and `{"type":"daemon_status","connected":bool}`.
+//! "reason":<u8>}`, `{"type":"daemon_status","connected":bool}`, and
+//! `{"type":"blocked_domains_sync","domains":[…]}`.
 //! Validation happens here, once; later code trusts the validated
 //! [`ExtensionMsg`] values.
 
 use serde::{Deserialize, Serialize};
-use wellbeing_core::{BlockReason, DomainPattern};
+use wellbeing_core::{BlockReason, BlockedDomainEntry, DomainPattern};
 
 use crate::domain::{TabId, WindowId};
 
@@ -20,6 +22,10 @@ pub const UNFOCUS_TYPE: &str = "unfocus";
 pub const DOMAIN_BLOCKED_TYPE: &str = "domain_blocked";
 /// Message `type` for a daemon-connection status transition.
 pub const DAEMON_STATUS_TYPE: &str = "daemon_status";
+/// Message `type` for an extension request for a fresh snapshot.
+pub const SYNC_REQUEST_TYPE: &str = "sync_request";
+/// Message `type` for a full blocked-domains snapshot from the daemon.
+pub const BLOCKED_DOMAINS_SYNC_TYPE: &str = "blocked_domains_sync";
 
 /// Failures at the extension JSON boundary.
 #[derive(Debug, thiserror::Error)]
@@ -46,6 +52,8 @@ pub enum ExtensionMsg {
         tab: TabId,
         window: WindowId,
     },
+    /// Ask the bridge to reply with a fresh daemon snapshot.
+    SyncRequest,
 }
 
 /// Raw inbound shape; wrong-typed fields fail deserialization wholesale
@@ -94,6 +102,7 @@ pub fn parse_extension_message(text: &str) -> Result<ExtensionMsg, ExtensionMsgE
             tab: required_tab_id(&raw)?,
             window: required_window_id(&raw)?,
         }),
+        SYNC_REQUEST_TYPE => Ok(ExtensionMsg::SyncRequest),
         _other => Err(ExtensionMsgError::UnknownType),
     }
 }
@@ -141,6 +150,53 @@ impl DaemonStatusMessage {
         Self {
             kind: DAEMON_STATUS_TYPE,
             connected,
+        }
+    }
+
+    /// Serialize to the JSON text carried inside one native-messaging frame.
+    pub fn to_json(&self) -> Result<String, ExtensionMsgError> {
+        Ok(serde_json::to_string(self)?)
+    }
+}
+
+/// One entry of a `blocked_domains_sync` snapshot frame.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BlockedSyncEntry {
+    domain: String,
+    reason: u8,
+}
+
+/// Outbound `blocked_domains_sync` frame payload: the daemon's full
+/// caller-scoped blocked-domain set. An empty `domains` list is valid
+/// and means "clear every block".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BlockedDomainsSyncMessage {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    domains: Vec<BlockedSyncEntry>,
+}
+
+impl BlockedDomainsSyncMessage {
+    /// Build a snapshot frame from daemon entries; the reason is
+    /// forwarded as its numeric `BlockReason` byte.
+    pub fn from_entries(entries: &[BlockedDomainEntry]) -> Self {
+        Self {
+            kind: BLOCKED_DOMAINS_SYNC_TYPE,
+            domains: entries
+                .iter()
+                .map(|entry| BlockedSyncEntry {
+                    domain: entry.domain.as_str().to_owned(),
+                    reason: u8::from(entry.reason),
+                })
+                .collect(),
+        }
+    }
+
+    /// Build the empty snapshot that clears every block.
+    pub fn empty() -> Self {
+        Self {
+            kind: BLOCKED_DOMAINS_SYNC_TYPE,
+            domains: Vec::new(),
         }
     }
 
@@ -273,6 +329,53 @@ mod tests {
         assert_eq!(
             text,
             r#"{"type":"domain_blocked","domain":"example.com","blocked":true,"reason":4}"#
+        );
+    }
+
+    #[test]
+    fn sync_request_parses_without_fields() {
+        // Given a bare sync request.
+        let parsed = parse_extension_message(r#"{"type":"sync_request"}"#);
+
+        // Then it parses into SyncRequest.
+        assert!(matches!(parsed, Ok(ExtensionMsg::SyncRequest)));
+    }
+
+    fn blocked_entry(domain: &str, reason: BlockReason) -> BlockedDomainEntry {
+        BlockedDomainEntry {
+            domain: DomainPattern::new(domain).expect("valid domain"),
+            policy_id: wellbeing_core::PolicyId(1),
+            reason,
+            blocked_since: 0,
+        }
+    }
+
+    #[test]
+    fn blocked_domains_sync_empty_serializes_to_pinned_shape() {
+        // Given an empty snapshot (clear all).
+        let text = BlockedDomainsSyncMessage::empty()
+            .to_json()
+            .expect("serialize outbound");
+
+        // Then the domains list is present and empty.
+        assert_eq!(text, r#"{"type":"blocked_domains_sync","domains":[]}"#);
+    }
+
+    #[test]
+    fn blocked_domains_sync_multi_entry_serializes_to_pinned_shape() {
+        // Given a two-entry daemon snapshot.
+        let entries = [
+            blocked_entry("example.com", BlockReason::DomainBlock),
+            blocked_entry("reddit.com", BlockReason::DomainTimeLimit),
+        ];
+        let text = BlockedDomainsSyncMessage::from_entries(&entries)
+            .to_json()
+            .expect("serialize outbound");
+
+        // Then entries serialize in order with numeric reasons.
+        assert_eq!(
+            text,
+            r#"{"type":"blocked_domains_sync","domains":[{"domain":"example.com","reason":4},{"domain":"reddit.com","reason":5}]}"#
         );
     }
 
