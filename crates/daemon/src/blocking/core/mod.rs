@@ -111,10 +111,15 @@ enum NotifySubject {
     Domain(DomainPattern),
 }
 
-/// Last-known focused app for a uid.
+/// Last-known focused app for a uid. `title`/`blocked` record the
+/// exact Focus/Block payload last seen so an identical repeat can
+/// be coalesced in `handle_event` (`blocked` is true when the last
+/// event was a Block).
 #[derive(Clone)]
 struct TrackedFocus {
     app_class: AppClass,
+    title: WindowTitle,
+    blocked: bool,
 }
 
 /// Maximum elapsed a single flush may credit as usage. Normal
@@ -122,6 +127,12 @@ struct TrackedFocus {
 /// suspend/freeze, clock step) credits at most this window instead
 /// of the whole gap.
 const MAX_FLUSH_CREDIT_MS: i64 = 5 * 60_000;
+
+/// Upper bound for the minute-keyed policy caches: at/above this
+/// many entries the whole cache is cleared before the next insert,
+/// so a full day of distinct minute keys cannot grow unbounded.
+/// Below the cap, behavior is unchanged.
+const MAX_POLICY_CACHE_ENTRIES: usize = 8192;
 
 /// Elapsed between `start_millis` and `now_millis`, clamped to
 /// `[0, MAX_FLUSH_CREDIT_MS]` for crediting usage.
@@ -376,6 +387,25 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
         };
 
         let events = self.event_buffer.drain();
+        // Domain elapsed is credited inside the same flush transaction
+        // (one commit per tick); tracking starts reset only after the
+        // commit succeeds, so a failed flush retains the elapsed
+        // (`capped_elapsed` bounds the credit on retry).
+        let now_millis = now.timestamp_millis();
+        let date = now.format("%Y-%m-%d").to_string();
+        let domain_items: Vec<ClosedDomainItem> = self
+            .current_domains
+            .iter()
+            .filter_map(|(uid, current)| {
+                let elapsed = capped_elapsed(current.start_millis, now_millis);
+                (elapsed > 0).then(|| ClosedDomainItem {
+                    date: date.clone(),
+                    uid: *uid,
+                    domain: current.domain.as_str().to_string(),
+                    delta_ms: elapsed,
+                })
+            })
+            .collect();
         // Take the cache out under a short lock so the flush transaction
         // never runs with `app_cache` held (concurrent evaluations would
         // stall behind the whole DB transaction). The guard is dropped
@@ -388,7 +418,7 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
         };
         let result = self
             .blocking_repo
-            .flush_with_deltas(&events, &all_uids, now, &mut cache)
+            .flush_with_deltas(&events, &all_uids, &domain_items, now, &mut cache)
             .await;
         {
             let mut guard = self.app_cache.lock().await;
@@ -397,16 +427,27 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
             }
         }
         result?;
+        for current in self.current_domains.values_mut() {
+            current.start_millis = now_millis;
+        }
         Ok(())
     }
 
     /// Record `uid`'s focused app (Focus/Block event receipt, or a
     /// plugin answer on policy-mutation re-evaluation).
-    async fn remember_focus(&self, uid: Uid, app_class: &AppClass) {
+    async fn remember_focus(
+        &self,
+        uid: Uid,
+        app_class: &AppClass,
+        title: &WindowTitle,
+        blocked: bool,
+    ) {
         self.current_apps.lock().await.insert(
             uid,
             TrackedFocus {
                 app_class: app_class.clone(),
+                title: title.clone(),
+                blocked,
             },
         );
     }
@@ -719,7 +760,11 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
             }
         };
         if categories_reliable {
-            self.policy_cache.lock().await.insert(key, policies.clone());
+            let mut cache = self.policy_cache.lock().await;
+            if cache.len() >= MAX_POLICY_CACHE_ENTRIES {
+                cache.clear();
+            }
+            cache.insert(key, policies.clone());
         }
         policies
     }
@@ -750,10 +795,11 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
                 return Arc::new(Vec::new());
             }
         };
-        self.domain_policy_cache
-            .lock()
-            .await
-            .insert(key, policies.clone());
+        let mut cache = self.domain_policy_cache.lock().await;
+        if cache.len() >= MAX_POLICY_CACHE_ENTRIES {
+            cache.clear();
+        }
+        cache.insert(key, policies.clone());
         policies
     }
 
@@ -908,8 +954,11 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
         Ok(Some(current.domain))
     }
 
-    /// Flush every uid's open domain elapsed in one batch, restarting each
-    /// tracking start at `now`. Returns the domains to re-evaluate.
+    /// Flush every uid's open domain elapsed in one standalone batch,
+    /// restarting each tracking start at `now`. Returns the domains to
+    /// re-evaluate. The minute tick credits domains inside the flush
+    /// transaction in `flush_buffer`; this autocommit path remains for
+    /// the shutdown handler.
     async fn flush_all_current_domains(
         &mut self,
         now: chrono::DateTime<chrono::Utc>,
@@ -955,9 +1004,10 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
         uids
     }
 
-    /// Minute-tick domain pass: batch-flush open elapsed for all
-    /// tracked domains,
-    /// then per tick uid: a tracked domain whose bridge is still
+    /// Minute-tick domain pass. The Flush handler's preceding
+    /// `flush_buffer` has already credited open domain elapsed inside
+    /// the flush transaction, so evaluation below reads committed
+    /// usage. Per tick uid: a tracked domain whose bridge is still
     /// registered is trusted at any age and evaluated; a tracked
     /// domain with no registered bridge is forgotten with unfocus
     /// semantics (with no live bridge, trusting it would accrue
@@ -973,7 +1023,6 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
         &mut self,
         now: chrono::DateTime<chrono::Utc>,
     ) -> anyhow::Result<()> {
-        self.flush_all_current_domains(now).await?;
         for uid in self.domain_tick_uids().await {
             let Some(tracked) = self.current_domains.get(&uid).cloned() else {
                 continue;
@@ -1175,11 +1224,27 @@ impl<P: Platform, C: Clock> EnforcerActor<P, C> {
             self.forget_focus(owner_id).await;
             return Ok(());
         };
-        let Some(app_class) = event.app_class() else {
-            self.forget_focus(owner_id).await;
-            return Ok(());
+        let (app_class, title, blocked) = match &event {
+            PlatformEvent::Focus {
+                app_class, title, ..
+            } => (app_class, title, false),
+            PlatformEvent::Block {
+                app_class, title, ..
+            } => (app_class, title, true),
+            PlatformEvent::Unfocus { .. }
+            | PlatformEvent::Idle { .. }
+            | PlatformEvent::Resume { .. }
+            | PlatformEvent::LogOut { .. }
+            | PlatformEvent::Locked { .. }
+            | PlatformEvent::PowerEvent { .. }
+            | PlatformEvent::DomainFocus { .. }
+            | PlatformEvent::DomainUnfocus { .. } => {
+                self.forget_focus(owner_id).await;
+                return Ok(());
+            }
         };
-        self.remember_focus(owner_id, app_class).await;
+        self.remember_focus(owner_id, app_class, title, blocked)
+            .await;
 
         match self.evaluate_single_app(owner_id, app_class, now).await? {
             Some(entry) => {

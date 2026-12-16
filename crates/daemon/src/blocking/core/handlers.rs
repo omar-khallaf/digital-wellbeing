@@ -1,9 +1,13 @@
 //! Event handlers for [`EnforcerActor`].
 //!
-//! Every [`PlatformEvent`] is buffered as-is.  Focus/Block payloads update
-//! the enforcer's tracked last-known focus per uid (cleared by
-//! Unfocus/Idle/LogOut/Locked/Power events); dedup (coalescing consecutive
-//! identical Focus events) is the plugin's responsibility.
+//! Every [`PlatformEvent`] is buffered as-is, except exact repeats of
+//! the tracked Focus/Block (same app, title, and kind per uid), which
+//! are dropped entirely. A same-app title change (kind unchanged) is
+//! buffered with the tracked title updated, but skips evaluation —
+//! the minute tick and policy-mutation re-evaluation still apply
+//! fresh verdicts. Focus/Block payloads update the enforcer's
+//! tracked last-known focus per uid (cleared by
+//! Unfocus/Idle/LogOut/Locked/Power events).
 //!
 //! App-level Idle/LogOut/Locked/Power events also stop domain accrual
 //! for the uid (the tracked domain is flushed and forgotten, blocked
@@ -43,7 +47,7 @@ impl<P: crate::platform::Platform, C: wellbeing_core::Clock> EnforcerActor<P, C>
             _ => {}
         }
 
-        let should_evaluate = matches!(
+        let mut should_evaluate = matches!(
             event,
             PlatformEvent::Focus { .. } | PlatformEvent::Block { .. }
         );
@@ -52,9 +56,35 @@ impl<P: crate::platform::Platform, C: wellbeing_core::Clock> EnforcerActor<P, C>
         // Tracked-focus lifecycle: Focus/Block set it; close-class
         // events clear it. Resume and domain events leave it intact.
         match &event {
-            PlatformEvent::Focus { app_class, uid, .. }
-            | PlatformEvent::Block { app_class, uid, .. } => {
-                self.remember_focus(*uid, app_class).await;
+            PlatformEvent::Focus {
+                app_class,
+                title,
+                uid,
+            }
+            | PlatformEvent::Block {
+                app_class,
+                title,
+                uid,
+            } => {
+                let blocked = matches!(&event, PlatformEvent::Block { .. });
+                if let Some(tracked) = self.tracked_focus(*uid).await {
+                    let same_app = tracked.app_class == *app_class;
+                    if same_app && tracked.title == *title && tracked.blocked == blocked {
+                        // Exact repeat of the tracked Focus/Block:
+                        // drop it — no evaluation, no buffer push.
+                        // Policy mutations re-evaluate via their own
+                        // path and the minute tick catches limit
+                        // crossings.
+                        return;
+                    }
+                    if same_app && tracked.blocked == blocked {
+                        // Same app and kind, new title: fall through
+                        // to buffering (timeline continuity) with
+                        // evaluation skipped.
+                        should_evaluate = false;
+                    }
+                }
+                self.remember_focus(*uid, app_class, title, blocked).await;
             }
             PlatformEvent::Unfocus { uid } => {
                 self.forget_focus(*uid).await;
@@ -103,16 +133,24 @@ impl<P: crate::platform::Platform, C: wellbeing_core::Clock> EnforcerActor<P, C>
     /// tracking the new domain, then evaluate it for this uid.
     async fn handle_domain_focus(&mut self, uid: Uid, domain: DomainPattern) {
         let now = self.clock.now();
-        if let Err(e) = self.flush_current_domain(uid, now).await {
-            error!(error = %e, ?uid, "domain focus: failed to flush previous domain usage");
+        // Same-domain repeat: keep the original start (no flush DB
+        // write, no restart of accrual); evaluation below still runs.
+        let same_domain = self
+            .current_domains
+            .get(&uid)
+            .is_some_and(|current| current.domain == domain);
+        if !same_domain {
+            if let Err(e) = self.flush_current_domain(uid, now).await {
+                error!(error = %e, ?uid, "domain focus: failed to flush previous domain usage");
+            }
+            self.current_domains.insert(
+                uid,
+                CurrentDomain {
+                    domain: domain.clone(),
+                    start_millis: now.timestamp_millis(),
+                },
+            );
         }
-        self.current_domains.insert(
-            uid,
-            CurrentDomain {
-                domain: domain.clone(),
-                start_millis: now.timestamp_millis(),
-            },
-        );
         if let Err(e) = self.apply_domain_evaluation(uid, &domain, now).await {
             warn!(error = %e, ?uid, %domain, "domain focus evaluation failed");
         }
@@ -273,6 +311,122 @@ mod tests {
         actor.handle_event(event).await;
 
         assert_eq!(actor.event_buffer.len(), 1);
+    }
+
+    /// Given a Focus event already tracked for the uid, when the exact
+    /// same Focus (app, title, kind) arrives again, then it is dropped
+    /// entirely: not buffered a second time.
+    #[tokio::test]
+    async fn identical_focus_repeat_is_dropped_not_buffered() {
+        let (_tmp, _pool, mut actor, _rx, _blocked) = crate::blocking::test_support::setup().await;
+        let event = PlatformEvent::Focus {
+            app_class: AppClass::new("firefox").unwrap(),
+            title: wellbeing_core::WindowTitle::new("test"),
+            uid: Uid(1000),
+        };
+
+        actor.handle_event(event.clone()).await;
+        actor.handle_event(event).await;
+
+        assert_eq!(actor.event_buffer.len(), 1);
+    }
+
+    /// Given a tracked Focus for an app, when the same app is focused
+    /// again with a different title (kind unchanged), then the event
+    /// is buffered for timeline continuity but evaluation is skipped:
+    /// a Block policy created since and cache-invalidated via
+    /// `PolicyChanged` (whose own re-evaluation path has no plugin
+    /// to query here, leaving tracked focus intact) is NOT applied
+    /// by the title-change event — no AppBlocked transition and no
+    /// blocked-map entry. The minute tick still re-evaluates the
+    /// tracked focus and blocks.
+    #[tokio::test]
+    async fn same_app_title_change_buffers_but_skips_evaluation() {
+        let (_tmp, _pool, mut actor, mut rx, _blocked) =
+            crate::blocking::test_support::setup().await;
+        let focus_with_title = |title: &str| PlatformEvent::Focus {
+            app_class: AppClass::new("firefox").unwrap(),
+            title: wellbeing_core::WindowTitle::new(title),
+            uid: Uid(1000),
+        };
+
+        // Given a tracked Focus with no policies in place.
+        actor.handle_event(focus_with_title("first title")).await;
+        assert!(app_blocked_transitions(&drain_signals(&mut rx)).is_empty());
+
+        // When a Block policy appears and caches are invalidated via
+        // PolicyChanged, then a same-app Focus with a new title is
+        // buffered but not evaluated (a fresh evaluation would now
+        // find the policy and block).
+        create_app_policy(&actor, "firefox", Effect::Block, 100, 0).await;
+        actor
+            .handle_internal_event(
+                InternalEvent::PolicyChanged {
+                    owner_id: Uid(1000),
+                },
+                "test mutation",
+            )
+            .await;
+        actor.handle_event(focus_with_title("second title")).await;
+
+        assert_eq!(actor.event_buffer.len(), 2);
+        assert!(
+            app_blocked_transitions(&drain_signals(&mut rx)).is_empty(),
+            "title-change Focus must skip evaluation"
+        );
+        let blocked_apps = actor.blocked_apps.read().await;
+        assert!(
+            blocked_apps
+                .get(&Uid(1000))
+                .is_none_or(|per_user| per_user.is_empty()),
+            "title-change Focus must not populate blocked_apps"
+        );
+        drop(blocked_apps);
+
+        // When the minute tick evaluates the tracked focus, then the
+        // Block policy applies.
+        let now = actor.clock.now();
+        actor
+            .evaluate_single_uid(Uid(1000), now)
+            .await
+            .expect("tick evaluation");
+        assert_eq!(
+            app_blocked_transitions(&drain_signals(&mut rx)),
+            vec![(Uid(1000), true)]
+        );
+    }
+
+    /// Given a tracked domain under a 1-minute TimeLimit policy and
+    /// not yet over the limit, when the same domain is focused again
+    /// after the clock advances past the limit, then no flush/restart
+    /// happens (start unchanged, nothing credited to closed usage)
+    /// but domain evaluation still runs: open elapsed pushes usage
+    /// over the limit, producing a blocked entry and signal.
+    #[tokio::test]
+    async fn same_domain_repeat_skips_flush_but_still_evaluates() {
+        let (_tmp, pool, mut actor, mut rx, blocked_domains) =
+            crate::blocking::test_support::setup().await;
+        create_domain_policy(&actor, "example.com", Effect::TimeLimit, 100, 1).await;
+        actor.handle_event(focus("example.com")).await;
+        let start_millis = actor.current_domains[&Uid(1000)].start_millis;
+        assert!(domain_signals(&mut rx).is_empty());
+
+        actor.clock.advance(Duration::seconds(90));
+        actor.handle_event(focus("example.com")).await;
+
+        assert_eq!(actor.current_domains[&Uid(1000)].start_millis, start_millis);
+        assert_eq!(closed_domain_millis(&pool, "example.com").await, 0);
+        let blocks = blocked_domains.read().await;
+        let entry = blocks
+            .get(&Uid(1000))
+            .and_then(|per_user| per_user.get(&DomainPattern::new("example.com").unwrap()))
+            .expect("blocked entry after same-domain repeat");
+        assert_eq!(entry.reason, BlockReason::DomainTimeLimit);
+        drop(blocks);
+        let signals = domain_signals(&mut rx);
+        assert_eq!(signals.len(), 1);
+        assert!(signals[0].2);
+        assert_eq!(signals[0].3, BlockReason::DomainTimeLimit);
     }
 
     #[tokio::test]
@@ -538,6 +692,16 @@ mod tests {
         }
     }
 
+    /// Re-focus `event`'s app for a fresh evaluation: an identical
+    /// repeat Focus is coalesced (dropped), so clear tracked focus
+    /// with Unfocus first, then deliver the Focus again.
+    async fn refocus_after_unfocus(actor: &mut TestActor, event: PlatformEvent) {
+        actor
+            .handle_event(PlatformEvent::Unfocus { uid: event.uid() })
+            .await;
+        actor.handle_event(event).await;
+    }
+
     fn drain_signals(rx: &mut tokio::sync::mpsc::Receiver<DaemonSignal>) -> Vec<DaemonSignal> {
         let mut out = Vec::new();
         while let Ok(signal) = rx.try_recv() {
@@ -588,9 +752,7 @@ mod tests {
             .await
             .expect("raw delete");
         drop(conn);
-        actor
-            .handle_event(app_focus_event("firefox", Uid(1000)))
-            .await;
+        refocus_after_unfocus(&mut actor, app_focus_event("firefox", Uid(1000))).await;
         assert!(app_blocked_transitions(&drain_signals(&mut rx)).is_empty());
 
         // When PolicyChanged is delivered, then caches invalidate and
@@ -603,9 +765,7 @@ mod tests {
                 "test mutation",
             )
             .await;
-        actor
-            .handle_event(app_focus_event("firefox", Uid(1000)))
-            .await;
+        refocus_after_unfocus(&mut actor, app_focus_event("firefox", Uid(1000))).await;
         assert_eq!(
             app_blocked_transitions(&drain_signals(&mut rx)),
             vec![(Uid(1000), false)]
@@ -677,9 +837,7 @@ mod tests {
             Uid(1000),
             proxy,
         );
-        actor
-            .handle_event(app_focus_event("firefox", Uid(1000)))
-            .await;
+        refocus_after_unfocus(&mut actor, app_focus_event("firefox", Uid(1000))).await;
         assert_eq!(
             recorder.lock().expect("notify recorder").clone(),
             vec![(
@@ -689,16 +847,12 @@ mod tests {
         );
 
         // Delivery recorded the throttle: same-day re-evaluation is due no more.
-        actor
-            .handle_event(app_focus_event("firefox", Uid(1000)))
-            .await;
+        refocus_after_unfocus(&mut actor, app_focus_event("firefox", Uid(1000))).await;
         assert_eq!(recorder.lock().expect("notify recorder").len(), 1);
 
         // Next clock day: due again.
         actor.clock.advance(Duration::hours(25));
-        actor
-            .handle_event(app_focus_event("firefox", Uid(1000)))
-            .await;
+        refocus_after_unfocus(&mut actor, app_focus_event("firefox", Uid(1000))).await;
         assert_eq!(recorder.lock().expect("notify recorder").len(), 2);
     }
 
@@ -830,9 +984,7 @@ mod tests {
             .await;
         assert_eq!(plugin_recorder.lock().expect("notify recorder").len(), 1);
         // Error recorded no throttle: the re-evaluation re-attempts.
-        actor
-            .handle_event(app_focus_event("firefox", Uid(1000)))
-            .await;
+        refocus_after_unfocus(&mut actor, app_focus_event("firefox", Uid(1000))).await;
         assert_eq!(plugin_recorder.lock().expect("notify recorder").len(), 2);
         let blocked_apps = actor.blocked_apps.read().await;
         assert!(
@@ -845,13 +997,9 @@ mod tests {
         // Errors stop: delivery succeeds, and only then is the
         // throttle recorded (same-day re-evaluation does not retry).
         plugin_fail.store(false, Ordering::SeqCst);
-        actor
-            .handle_event(app_focus_event("firefox", Uid(1000)))
-            .await;
+        refocus_after_unfocus(&mut actor, app_focus_event("firefox", Uid(1000))).await;
         assert_eq!(plugin_recorder.lock().expect("notify recorder").len(), 3);
-        actor
-            .handle_event(app_focus_event("firefox", Uid(1000)))
-            .await;
+        refocus_after_unfocus(&mut actor, app_focus_event("firefox", Uid(1000))).await;
         assert_eq!(plugin_recorder.lock().expect("notify recorder").len(), 3);
 
         // Domain side: bridge registered but erroring.
@@ -957,6 +1105,53 @@ mod tests {
                 .any(|s| matches!(s, DaemonSignal::UsageUpdated { uid: Uid(1000) })),
             "domain-only tick must emit UsageUpdated: {signals:?}"
         );
+        assert_eq!(closed_domain_millis(&pool, "example.com").await, 60_000);
+    }
+
+    /// Given a tracked domain, when 90s pass and `flush_buffer` runs,
+    /// then the elapsed is credited to closed domain usage exactly
+    /// once (inside the flush transaction) and the tracking start
+    /// resets to the flush time; accrual then continues from there.
+    #[tokio::test]
+    async fn flush_buffer_credits_domain_elapsed_once_and_resets_start() {
+        let (_tmp, pool, mut actor, _rx, _blocked) = crate::blocking::test_support::setup().await;
+        actor.handle_event(focus("example.com")).await;
+
+        actor.clock.advance(Duration::seconds(90));
+        actor
+            .flush_buffer()
+            .await
+            .expect("flush_buffer credits domains");
+
+        assert_eq!(closed_domain_millis(&pool, "example.com").await, 90_000);
+        assert_eq!(
+            actor.current_domains[&Uid(1000)].start_millis,
+            actor.clock.now().timestamp_millis(),
+            "start_millis must reset to the flush time after commit"
+        );
+
+        actor.clock.advance(Duration::seconds(60));
+        actor.flush_buffer().await.expect("second flush_buffer");
+        assert_eq!(closed_domain_millis(&pool, "example.com").await, 150_000);
+    }
+
+    /// Given a tracked domain already credited by a flush, when a
+    /// second flush runs immediately (no elapsed time between), then
+    /// no additional domain millis are credited — the reset start
+    /// prevents double-counting.
+    #[tokio::test]
+    async fn second_immediate_flush_credits_no_additional_domain_millis() {
+        let (_tmp, pool, mut actor, _rx, _blocked) = crate::blocking::test_support::setup().await;
+        actor.handle_event(focus("example.com")).await;
+
+        actor.clock.advance(Duration::seconds(60));
+        actor.flush_buffer().await.expect("first flush_buffer");
+        assert_eq!(closed_domain_millis(&pool, "example.com").await, 60_000);
+
+        actor
+            .flush_buffer()
+            .await
+            .expect("second immediate flush_buffer");
         assert_eq!(closed_domain_millis(&pool, "example.com").await, 60_000);
     }
 
@@ -1241,9 +1436,7 @@ mod tests {
             .await
             .expect("rename back");
         }
-        actor
-            .handle_event(app_focus_event("firefox", Uid(1000)))
-            .await;
+        refocus_after_unfocus(&mut actor, app_focus_event("firefox", Uid(1000))).await;
         assert_eq!(
             app_blocked_transitions(&drain_signals(&mut rx)),
             vec![(Uid(1000), true)]

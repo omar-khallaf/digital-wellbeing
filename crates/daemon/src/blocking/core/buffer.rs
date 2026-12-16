@@ -69,8 +69,10 @@ impl EventBuffer {
     }
 
     /// Drain all buffered events in FIFO order.
+    ///
+    /// Retains the deque's capacity for reuse by subsequent pushes.
     pub fn drain(&mut self) -> Vec<TimedEvent> {
-        std::mem::take(&mut self.events).into()
+        self.events.drain(..).collect()
     }
 
     /// Number of events currently buffered.
@@ -142,6 +144,38 @@ mod tests {
         assert_eq!(drained[1].event.app_class().unwrap().as_ref(), "code");
         assert_eq!(drained[2].event.app_class().unwrap().as_ref(), "terminal");
         assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn test_drain_retains_capacity_for_reuse() {
+        // Given — a buffer with some events buffered
+        let mut buf = EventBuffer::default();
+        buf.push(
+            PlatformEvent::Focus {
+                app_class: app("firefox"),
+                title: WindowTitle::new("test"),
+                uid: Uid(1000),
+            },
+            dt(1_000_000),
+        );
+        let capacity_before = buf.events.capacity();
+        assert!(capacity_before > 0);
+
+        // When — drain, then refill
+        let drained = buf.drain();
+        assert_eq!(drained.len(), 1);
+        buf.push(
+            PlatformEvent::Focus {
+                app_class: app("code"),
+                title: WindowTitle::new("test"),
+                uid: Uid(1000),
+            },
+            dt(1_000_100),
+        );
+
+        // Then — the deque allocation survives drain + refill
+        assert_eq!(buf.events.capacity(), capacity_before);
+        assert_eq!(buf.len(), 1);
     }
 
     #[test]

@@ -20,9 +20,26 @@ pub struct DbPool {
 impl DbPool {
     /// Get a fresh connection from the database handle.
     pub async fn client(&self) -> Result<DbConn> {
-        self.db
+        let conn = self
+            .db
             .connect()
-            .map_err(|e| anyhow::anyhow!("connection error: {}", e))
+            .map_err(|e| anyhow::anyhow!("connection error: {}", e))?;
+
+        // Pragmas are per-connection and the daemon creates a fresh
+        // connection per repo call, so they must be reapplied on every
+        // connect. The turso `Builder` exposes no cache_size setter.
+        // cache_size negative means KiB, so -20000 is ~19.5 MiB.
+        conn.execute("PRAGMA cache_size=-20000", ())
+            .await
+            .map_err(|e| anyhow::anyhow!("cache_size pragma error: {}", e))?;
+
+        // NORMAL (never OFF): in WAL a power loss can lose only the last
+        // transaction; an app crash cannot lose committed data.
+        conn.execute("PRAGMA synchronous=NORMAL", ())
+            .await
+            .map_err(|e| anyhow::anyhow!("synchronous pragma error: {}", e))?;
+
+        Ok(conn)
     }
 }
 
@@ -56,5 +73,41 @@ impl StoreBuilder {
         crate::store::migrations::backfill_domain_pattern_revs(&conn).await?;
 
         Ok(pool)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::TempDir;
+
+    use super::*;
+
+    async fn read_pragma_i64(conn: &DbConn, pragma: &str) -> i64 {
+        let mut rows = conn
+            .query(&format!("PRAGMA {pragma}"), ())
+            .await
+            .expect("query pragma");
+        let row = rows
+            .next()
+            .await
+            .expect("pragma row")
+            .expect("pragma row present");
+        row.get::<i64>(0).expect("pragma value")
+    }
+
+    /// Given a temp Turso database, when a client connection is obtained,
+    /// then cache_size reads back -20000 and synchronous reads back
+    /// NORMAL (1).
+    #[tokio::test]
+    async fn client_applies_cache_size_and_synchronous_pragmas() {
+        let tmp = TempDir::new().expect("temp dir");
+        let pool = StoreBuilder::new(tmp.path().join("test.db"))
+            .build()
+            .await
+            .expect("build store");
+        let conn = pool.client().await.expect("client");
+
+        assert_eq!(read_pragma_i64(&conn, "cache_size").await, -20000);
+        assert_eq!(read_pragma_i64(&conn, "synchronous").await, 1);
     }
 }

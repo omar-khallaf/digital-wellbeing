@@ -24,7 +24,7 @@ zbus.workspace = true
 zvariant.workspace = true
 nix = { version = "0.32", features = ["user"] }
 futures = "0.3"
-turso = { version = "0.8", default-features = false, features = ["mimalloc"] }
+turso = { version = "0.8", default-features = false }
 
 [dev-dependencies]
 tempfile = "3"

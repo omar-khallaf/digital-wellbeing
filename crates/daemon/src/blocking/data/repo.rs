@@ -89,7 +89,9 @@ impl BlockingRepo {
     /// 2. Merged pass: closed intervals from buffered events + open intervals
     ///    for all UIDs — in one go.
     /// 3. Batch-inserts buffered events.
-    /// 4. Commits.
+    /// 4. Batch-upserts elapsed closed domain millis (the DAO no-ops on
+    ///    an empty slice).
+    /// 5. Commits.
     ///
     /// `app_cache` is populated during processing and can be reused by the
     /// caller for policy evaluation, saving redundant `ensure_app` calls.
@@ -97,6 +99,7 @@ impl BlockingRepo {
         &self,
         events: &[TimedEvent],
         all_uids: &[Uid],
+        domain_items: &[ClosedDomainItem],
         now: DateTime<Utc>,
         app_cache: &mut HashMap<AppClass, i32>,
     ) -> anyhow::Result<()> {
@@ -112,6 +115,8 @@ impl BlockingRepo {
         if !events.is_empty() {
             EventDao::batch_insert_events(&tx, events).await?;
         }
+
+        batch_upsert_closed_domains_dao(&tx, domain_items).await?;
 
         tx.commit().await?;
         Ok(())
